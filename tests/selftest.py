@@ -2009,6 +2009,31 @@ def ledger_rows(workdir, backends):
     row(len(COURT.read_ledger(path)) == 2, "ledger (DH-1): two theorem lines with different canonical names are two "
         "lines, not duplicates")
 
+    def ratify_names(orl=None):
+        """(refused, written): orl.py ratify-theorem with names the ledger refuses, each into a fresh ledger, and with a
+        canonical name."""
+        refused = []
+        for name in ("Nat gcd_comm", "gcd-comm", "OEIS A006577: the stopping time of 27 is 111", ""):
+            led = os.path.join(workdir, "dhf4-ledger.jsonl")
+            if os.path.exists(led):
+                os.remove(led)
+            code, out = orl_cli("ratify-theorem", name, "--note", FIXTURE, "--ledger", led, orl=orl)
+            refused.append(code == 1 and out.startswith("not a canonical theorem name") and not os.path.exists(led))
+        led = os.path.join(workdir, "dhf4-ledger.jsonl")
+        if os.path.exists(led):
+            os.remove(led)
+        code, out = orl_cli("ratify-theorem", "Nat.gcd_comm", "--note", FIXTURE, "--ledger", led, orl=orl)
+        written = code == 0 and [e["name"] for e in COURT.read_ledger(led)] == ["Nat.gcd_comm"]
+        return refused, written
+    refused, written = ratify_names()
+    row(all(refused) and written, "ratify-theorem (DHF-4): a name the ledger would refuse (a space, a hyphen, a prose "
+        "citation, an empty name) is refused and writes nothing; a canonical name is written and read back",
+        "" if all(refused) and written else "%s %s" % (refused, written))
+    lax = planted("orl.py", [("    if not THEOREM_NAME.fullmatch(a.name):", "    if False:")])
+    refused, _ = ratify_names(lax)
+    plant("ratify-theorem-writes-any-name", not any(refused), "without the check ratify-theorem writes %d of 4 refused "
+          "names into the ledger, which the reader then refuses whole, so the row fails" % refused.count(False))
+
 
 def receipt_refused(fn):
     """'' when fn raises RECEIPT-BROKEN; else what it did."""
@@ -2084,8 +2109,8 @@ def receipt_rows(arb, workdir, backends):
     w2 = arb.arbitrate(raw, "dh2")[1]
     miss = receipt_refused(lambda: COURT.panel(comp, with_receipt(w, b0, w2["chain"]["receipts"][b0]), rb, []))
     plant("receipt-moved-to-another-run", not miss and w2["chain"]["run"] != w["chain"]["run"], "the %s receipt of "
-          "another run of the same law (its bytes identical) is refused RECEIPT-BROKEN: it names that run%s" % (
-              b0, miss and ": " + miss))
+          "the arbiter's next run of the same law (its bytes identical, its run counter one more) is refused "
+          "RECEIPT-BROKEN: it names that run%s" % (b0, miss and ": " + miss))
     unbound = planted(COURT_PY, [("    bind_receipts(witness)\n    agreed =", "    agreed =")])
     plant("court-skips-receipt-binding", unbound.panel(comp, w_forged, rb, [])["summary"]["run"] == "COMPLETED",
           "without the binding the court reads the run over the forged head, so the forged-head row fails")
@@ -2139,6 +2164,23 @@ def chain_rows(arb, workdir, backends):
     row(ok, "verifier (DH-3): every backend's run wrote its trace, and the verifier recomputed each head from the "
         "trace's bytes and found it equal to the receipt's, in this run (%d lines VERIFIED)" % len(v),
         "" if ok else str(v)[:300])
+
+    def witness_bytes(arbiter_cls):
+        """Two runs of one arbitration (a fresh arbiter each, so one run counter): their witness files' bytes."""
+        out = []
+        for _ in range(2):
+            w2 = arbiter_cls(workdir, backends=backends).arbitrate(read("examples/collatz.orl"), "dhf2")[1]
+            out.append(json.dumps(witness_artifact(w2), indent=1, sort_keys=True, ensure_ascii=True).encode("ascii"))
+        return out
+    wa, wb = witness_bytes(Arbiter)
+    row(wa == wb and b'"run": "' in wa, "arbiter (DHF-2): two runs of one arbitration give byte-identical witnesses: "
+        "the run id is the sha256 of the law seal, the backend set and the run counter, never the random folder's "
+        "name (%d bytes)" % len(wa))
+    randomized = planted(ARBITER_PY, [("        run_id = self.run_id(comp.law_seal)\n",
+                                       "        run_id = os.path.basename(rundir)\n")])
+    wa, wb = witness_bytes(randomized.Arbiter)
+    plant("run-id-random", wa != wb, "with the run folder's random name as the run id, the two witnesses differ "
+          "(%d bytes and %d), so the row fails" % (len(wa), len(wb)))
     d = os.path.join(workdir, "dh3-verify")
     os.makedirs(d, exist_ok=True)
     it = Interp(comp.prog, comp.an, comp.law_seal, comp.text_seal, trace=True).run()

@@ -151,7 +151,15 @@ class Arbiter:
         self.mutate = mutate or (lambda backend, src: src)
         self.c_flags = c_flags or C_FLAGS
         self.reference_patch = reference_patch
+        self.runs = 0               # this arbiter's run counter, part of each run's id (DHF-2)
         os.makedirs(workdir, exist_ok=True)
+
+    def run_id(self, law_seal):
+        """A run's name in its witness and its receipts' records: the sha256 of the law seal, the backend set and this
+        arbiter's run counter, so one arbitration gives one witness's bytes (DHF-2). The run's files still live in a
+        fresh folder of a random name, which no witness holds."""
+        return sha(("orlog-run 0\n%s\n%s\n%d\n" % (law_seal, ",".join(sorted(self.backends)), self.runs)).encode(
+            "ascii"))
 
     def dirs(self, rundir, tmproot, backend):
         """The folders one backend has in one run: home (its runs' files), cache (its build) and temp (its build's and
@@ -270,11 +278,10 @@ class Arbiter:
                         else None)
         return res
 
-    def verify_chains(self, comp, name, rundir, results, homes):
+    def verify_chains(self, comp, name, rundir, results, homes, run_id):
         """src/verify_chain.py, run as a process of its own over every backend run that left a receipt: it recomputes
         each event-chain head from the trace's bytes and compares it with the receipt. Its lines are kept as printed;
         the court binds each receipt to them (DH-2, DH-3). The arbiter decides nothing from them."""
-        run_id = os.path.basename(rundir)
         args, receipts = [], {}
         for b in self.backends:
             r = results.get(b) or {}
@@ -320,6 +327,8 @@ class Arbiter:
         # Inside it each backend has a folder, a cache and a temp folder of its own (DH-3), and every run writes its
         # trace, from which the stand-alone verifier recomputes the chain's head.
         rundir = tempfile.mkdtemp(prefix="arb-", dir=self.workdir)
+        run_id = self.run_id(comp.law_seal)
+        self.runs += 1
         tmproot = tempfile.mkdtemp(prefix="orlog-run-")
         homes = {}
         try:
@@ -335,7 +344,7 @@ class Arbiter:
                 r.update({"build": how, "source_sha256": sha(src.encode("utf-8")), "cmd": cmd,
                           "toolchain": toolchain(b)})
                 results[b] = r
-            chain = self.verify_chains(comp, name, rundir, results, homes)
+            chain = self.verify_chains(comp, name, rundir, results, homes, run_id)
             ref_core = receipt_core(ref.receipt())
             agree, dissent = [], []
             failed = [b for b in self.backends if results.get(b, {}).get("build") == "FAILED"]
