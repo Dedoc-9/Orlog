@@ -558,17 +558,25 @@ def fma_rows(workdir):
     # counted the plant's FMA instead of Orlog's (found moving the project into its repository).
     from orlog.arbiter import generate
     from orlog.lower import Lowered
-    chaos = os.path.join(workdir, "chaos_generated.c")
-    with open(chaos, "wb") as fh:
-        fh.write(generate("c99", Lowered(compile_bytes(read("examples/chaos.orl")))).encode("utf-8"))
-    asm = os.path.join(workdir, "chaos_fast.s")
-    subprocess.run(["clang", "-std=c99", "-O2", "-ffp-contract=fast", "-march=native", "-S", chaos, "-o", asm],
-                   capture_output=True)
-    with open(asm, "rb") as fh:
-        text = fh.read().decode("ascii", "replace").lower()
-    n_fma = sum(text.count(k) for k in ("vfmadd", "vfmsub", "vfnmadd", "vfnmsub"))
-    row(n_fma == 0, "fma measured: Orlog's generated C for chaos.orl has %d FMA instructions under the same flags "
-        "(each rounded intermediate is observed by the NaN canonicalization, so it cannot be fused)" % n_fma)
+    # DH-4: the runtime's contraction canary is meant to fuse under these flags, so the program's own count is taken
+    # with the canary's statement planted out, and the canary's own FMA shows the flags fused where they could.
+    canary = "volatile double fused = fx * fy - one;"
+    src = generate("c99", Lowered(compile_bytes(read("examples/chaos.orl"))))
+    counts = []
+    for tag, text_c in (("", src), ("_no_canary", src.replace(canary, "volatile double fused = one;", 1))):
+        chaos = os.path.join(workdir, "chaos_generated%s.c" % tag)
+        with open(chaos, "wb") as fh:
+            fh.write(text_c.encode("utf-8"))
+        asm = os.path.join(workdir, "chaos_fast%s.s" % tag)
+        subprocess.run(["clang", "-std=c99", "-O2", "-ffp-contract=fast", "-march=native", "-S", chaos, "-o", asm],
+                       capture_output=True)
+        with open(asm, "rb") as fh:
+            text = fh.read().decode("ascii", "replace").lower()
+        counts.append(sum(text.count(k) for k in ("vfmadd", "vfmsub", "vfnmadd", "vfnmsub")))
+    row(canary in src and counts == [1, 0], "fma measured: Orlog's generated C for chaos.orl has %d FMA "
+        "instructions under the same flags with the runtime's contraction canary planted out, and %d with it (the "
+        "canary, DH-4, fuses there by design); each rounded intermediate of the program is observed by the NaN "
+        "canonicalization, so it cannot be fused" % (counts[1], counts[0]))
 
 
 @contextlib.contextmanager
@@ -1123,6 +1131,49 @@ def honesty_rows(workdir, backends):
         row(ok, "arbiter: a backend that did not build is counted neither agreeing nor dissenting: BUILD-FAILED, every "
             "claim's integrity INCOMPLETE (did not build: c99), the sandwich VACUOUS",
             "%s %s %s %s" % (w["dissent_kind"], w["build_failed"], integ, p["summary"]["sandwich"][:40]))
+        # DH-4: a C program that finds rounding set upward at its entry refuses before it writes anything
+        main_c = "int main(int argc, char **argv) {\n"
+        upward = mutate_with("c99", lambda s: s.replace(main_c, main_c + "    fesetround(FE_UPWARD);\n", 1))
+        quiet4 = mutate_with("c99", lambda s: s.replace(main_c, main_c + "    exit(4);\n", 1))
+
+        def fpenv_seen(arbiter_cls):
+            comp, w, ref = arbiter_cls(workdir, backends=backends, mutate=upward).arbitrate(
+                read("examples/collatz.orl"), "hon-fpenv")
+            p = COURT.panel(comp, w, parse_receipt(ref.receipt()), [])
+            integ = sorted({r["integrity"] for r in p["rows"]})
+            bits = [n.get("bits") for n in w["mismatch_notes"] if n.get("kind") == "FPENV-BROKEN"]
+            c = w["backends"].get("c99", {})
+            ok = (w.get("fpenv_broken") == ["c99"] and "c99" not in w["agreeing"] + w["dissenting"]
+                  and sorted(w["agreeing"]) == others and w["dissent_kind"] == "FPENV-BROKEN"
+                  and bits == [["ROUNDING"]] and c.get("exit") == 4 and c.get("status") is None
+                  and c.get("output_sha256") is None
+                  and integ == ["INCOMPLETE (refused the floating-point state at entry: c99)"]
+                  and p["summary"]["sandwich"].startswith("VACUOUS"))
+            return ok, "%s %s %s exit %s %s" % (w["dissent_kind"], w.get("fpenv_broken"), bits, c.get("exit"), integ)
+
+        def status_alone_seen(arbiter_cls):
+            comp, w, ref = arbiter_cls(workdir, backends=backends, mutate=quiet4).arbitrate(
+                read("examples/collatz.orl"), "hon-fpenv-quiet")
+            ok = w["dissenting"] == ["c99"] and not w.get("fpenv_broken") and w["dissent_kind"] == "BACKEND-DISSENT"
+            return ok, "%s dissenting %s fpenv %s" % (w["dissent_kind"], w["dissenting"], w.get("fpenv_broken"))
+        ok, got = fpenv_seen(Arbiter)
+        row(ok, "arbiter (DH-4): a C program that finds rounding set upward at its entry refuses FPENV-BROKEN "
+            "ROUNDING, exits 4 and writes no output or receipt; the arbiter reports it for c99 alone, neither "
+            "agreeing nor dissenting, every claim's integrity INCOMPLETE, the sandwich VACUOUS", got)
+        ok, got = status_alone_seen(Arbiter)
+        row(ok, "arbiter (DH-4): a program that exits 4 without the FPENV-BROKEN line is a dissent, never FPENV-BROKEN",
+            got)
+        unread = planted("src/orlog/arbiter.py", [(
+            "            fpenv = {b: bits for b, bits in fpenv.items() if bits}\n", "            fpenv = {}\n")])
+        ok, got = fpenv_seen(unread.Arbiter)
+        plant("fpenv-read-as-dissent", not ok, "with the FPENV-BROKEN reading removed from the arbiter, the refusing "
+              "program is a dissent and the row's reading is absent: " + got)
+        loose = planted("src/orlog/arbiter.py", [(
+            '    m = FPENV_LINE.fullmatch(r.get("stderr") or "")\n    return m.group(1).split() if m else []\n',
+            '    return ["TRAPS"]\n')])
+        ok, got = status_alone_seen(loose.Arbiter)
+        plant("fpenv-read-from-status-alone", not ok, "with FPENV-BROKEN read from the exit status alone, a program "
+              "that exits 4 and prints nothing is reported FPENV-BROKEN instead of dissenting: " + got)
     runaway = prog("§1 Let n be 0.", "§2 For each i from 1 to 1000000000, do the following.",
                    "§2.1 Increase n by 1.", "§3 Say n.")
     stops = []
@@ -1164,6 +1215,155 @@ def honesty_rows(workdir, backends):
     kept = skip_torn(torn)
     plant("ledger-skips-torn-lines", len(kept) == 1, "a reader that skips what does not parse returns %d entry and "
           "drops line 2 without a word, so the row's refusal is absent" % len(kept))
+
+
+# DH-4: the floating-point state at entry. A harness sets x86-64 MXCSR from ORLP_SET and ORLP_CLEAR (hex) before it
+# calls the generated program's own main; contraction is a build condition (C: -mfma -ffp-contract=fast).
+FPENV_MXCSR = {"ROUNDING": (0x4000, 0), "FTZ": (0x8000, 0), "DAZ": (0x0040, 0), "TRAPS": (0, 0x1000)}
+FPENV_C_MAIN = ("\n#undef main\n#include <xmmintrin.h>\n"
+                "int main(int argc, char **argv) {\n"
+                "    const char *s = getenv(\"ORLP_SET\"), *c = getenv(\"ORLP_CLEAR\");\n"
+                "    unsigned set = s ? (unsigned)strtoul(s, NULL, 16) : 0u, clear = c ? (unsigned)strtoul(c, NULL, 16)"
+                " : 0u;\n"
+                "    if (set | clear) _mm_setcsr((_mm_getcsr() | set) & ~clear);\n"
+                "    return orlp_program_main(argc, argv);\n"
+                "}\n")
+FPENV_RS_MAIN = ("\nfn main() {\n"
+                 "    let get = |k: &str| std::env::var(k).ok().and_then(|v| u32::from_str_radix(&v, 16).ok())"
+                 ".unwrap_or(0);\n"
+                 "    let (set, clear) = (get(\"ORLP_SET\"), get(\"ORLP_CLEAR\"));\n"
+                 "    if set | clear != 0 {\n"
+                 "        let mut c: u32 = 0;\n"
+                 "        unsafe { std::arch::asm!(\"stmxcsr [{}]\", in(reg) &mut c as *mut u32); }\n"
+                 "        c = (c | set) & !clear;\n"
+                 "        unsafe { std::arch::asm!(\"ldmxcsr [{}]\", in(reg) &c as *const u32); }\n"
+                 "    }\n"
+                 "    orlp_program_main();\n"
+                 "}\n")
+FPENV_RS_CANARY = "r(d(0x3FF0_0000_0200_0000) * d(0x3FEF_FFFF_FC00_0000) - one)"
+
+
+def fpenv_cases(build, cases, home, tag):
+    """Each case: (name, build key, conditions, expected bits or None for the admitted state). Returns the misses."""
+    import subprocess
+    misses = []
+    for name, key, conds, want in cases:
+        exe = build(key)
+        if exe is None:
+            misses.append("%s: %s did not build" % (name, key))
+            continue
+        files = [os.path.join(home, "%s-%s%s" % (tag, key, ext)) for ext in (".out", ".receipt", ".trace")]
+        for f in files:
+            if os.path.exists(f):
+                os.remove(f)
+        env = dict(os.environ)
+        env["ORLP_SET"] = "%x" % sum(FPENV_MXCSR[c][0] for c in conds if c in FPENV_MXCSR)
+        env["ORLP_CLEAR"] = "%x" % sum(FPENV_MXCSR[c][1] for c in conds if c in FPENV_MXCSR)
+        r = subprocess.run([exe] + files, capture_output=True, env=env, timeout=120)
+        err = r.stderr.decode("ascii", "replace").replace("\r\n", "\n")
+        written = [f for f in files if os.path.exists(f)]
+        if want is None:
+            ok = r.returncode == 0 and len(written) == 3 and not err
+        else:
+            ok = r.returncode == 4 and err == "orlog: FPENV-BROKEN %s\n" % " ".join(want) and not written
+        if not ok:
+            misses.append("%s: exit %s, %r, %d file(s)" % (name, r.returncode, err[:80], len(written)))
+    return misses
+
+
+def fpenv_rows(workdir, backends):
+    """DH-4: each runtime refuses, at its entry, each condition set alone and each pair, naming exactly those bits."""
+    import platform
+    import shutil
+    import subprocess
+    from orlog.arbiter import generate
+    from orlog.lower import Lowered
+    if platform.machine().lower() not in ("amd64", "x86_64"):
+        print("[SKIP] fpenv rows: their harness sets x86-64 MXCSR; this host is %s" % platform.machine())
+        return
+    home = os.path.join(workdir, "fpenv")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    low = Lowered(compile_bytes(read("examples/collatz.orl")))
+    names = ["ROUNDING", "FTZ", "DAZ", "TRAPS"]
+    pairs = [["FTZ", "DAZ"], ["ROUNDING", "TRAPS"]]
+
+    def builder(lang, src, flags, tag):
+        made = {}
+
+        def build(key):
+            if key not in made:
+                path = os.path.join(home, "%s-%s%s" % (tag, key, ".c" if lang == "c" else ".rs"))
+                with open(path, "wb") as fh:
+                    fh.write(src(key).encode("utf-8"))
+                exe = path[:-2 if lang == "c" else -3] + ".exe"
+                cmd = (["clang"] + C_FLAGS + flags[key] if lang == "c" else ["rustc", "--edition", "2021", "-O"]
+                       + flags[key]) + [path, "-o", exe]
+                r = subprocess.run(cmd, capture_output=True, cwd=home)
+                made[key] = exe if r.returncode == 0 and os.path.exists(exe) else None
+            return made[key]
+        return build
+
+    def c_build(gen, tag):
+        flags = {"reg": [], "fma": ["-mfma", "-ffp-contract=fast"], "on": ["-mfma", "-ffp-contract=on"],
+                 "po": ["-DORL_FPENV_PROBES_ONLY"], "pofma": ["-DORL_FPENV_PROBES_ONLY", "-mfma", "-ffp-contract=fast"]}
+        return builder("c", lambda key: "#define main orlp_program_main\n" + gen + FPENV_C_MAIN, flags, tag)
+
+    def rs_build(gen, tag):
+        flags = {"reg": [], "po": ["--cfg", "orl_fpenv_probes_only"], "native": ["-C", "target-cpu=native"],
+                 "fused": ["-C", "target-feature=+fma"],
+                 "fma": ["-C", "llvm-args=-fp-contract=fast", "-C", "target-feature=+fma"]}
+        fused = gen.replace(FPENV_RS_CANARY, "r(d(0x3FF0_0000_0200_0000).mul_add(d(0x3FEF_FFFF_FC00_0000), -one))")
+        return builder("rs", lambda key: (fused if key == "fused" else gen).replace(
+            "fn main() {", "fn orlp_program_main() {", 1) + FPENV_RS_MAIN, flags, tag)
+
+    alone = [(n, "reg", [n], [n]) for n in names] + [("+".join(p), "reg", p, p) for p in pairs]
+    if "c99" in backends:
+        gen = generate("c99", low)
+        cases = ([("admitted", "reg", [], None)] + alone + [
+            ("CONTRACT", "fma", [], ["CONTRACT"]), ("CONTRACT+TRAPS", "fma", ["TRAPS"], ["CONTRACT", "TRAPS"]),
+            ("all five", "fma", names, ["ROUNDING", "FTZ", "DAZ", "CONTRACT", "TRAPS"]),
+            ("-ffp-contract=on under the header's pragma", "on", [], None)]
+            + [("probes alone: " + n, "po", [n], [n]) for n in names[:3]]
+            + [("probes alone: CONTRACT", "pofma", [], ["CONTRACT"])])
+        misses = fpenv_cases(c_build(gen, "c"), cases, home, "c")
+        row(not misses, "runtime (DH-4): a C program refuses FPENV-BROKEN at its entry, exit 4, no output, receipt or "
+            "trace written, for each condition set alone (MXCSR rounding upward, FZ, DAZ, the inexact exception "
+            "unmasked; -mfma -ffp-contract=fast), naming exactly that bit; FTZ+DAZ, ROUNDING+TRAPS, CONTRACT+TRAPS and "
+            "all five name each; the admitted state, and -ffp-contract=on under the header's pragma, run; the probes "
+            "alone name ROUNDING, FTZ, DAZ and CONTRACT (%d cases)" % len(cases), "; ".join(misses))
+        reg_only = [c for c in cases if c[1] == "reg"]
+        unchecked = gen.replace("    orl__fpenv_enter();\n", "", 1)
+        missed = fpenv_cases(c_build(unchecked, "c-unchecked"), reg_only, home, "c-unchecked")
+        plant("fpenv-check-not-called-c", unchecked != gen and len(missed) == len(reg_only) - 1,
+              "with orl_init's call to the check removed, %d of the %d register cases are not refused"
+              % (len(missed), len(reg_only) - 1))
+        unmasked = gen.replace("    _mm_setcsr(csr | 0x1F80u);", "    _mm_setcsr(csr);", 1)
+        trap = [c for c in cases if c[0] == "TRAPS"]
+        missed = fpenv_cases(c_build(unmasked, "c-unmasked"), trap, home, "c-unmasked")
+        plant("fpenv-probes-unmasked", unmasked != gen and bool(missed), "with the probes run under the exceptions "
+              "as found (no masking, the order the check was taken from), the TRAPS case is not a refusal: "
+              + "; ".join(missed))
+    if "rust" in backends:
+        gen = generate("rust", low)
+        cases = ([("admitted", "reg", [], None)] + alone + [
+            ("all four", "reg", names, names), ("admitted, built for the native CPU", "native", [], None),
+            ("CONTRACT", "fma", [], ["CONTRACT"]), ("CONTRACT+TRAPS", "fma", ["TRAPS"], ["CONTRACT", "TRAPS"]),
+            ("the canary fused by hand (mul_add)", "fused", [], ["CONTRACT"])]
+            + [("probes alone: " + n, "po", [n], [n]) for n in names[:3]])
+        misses = fpenv_cases(rs_build(gen, "rs"), cases, home, "rs")
+        row(not misses, "runtime (DH-4): a Rust program refuses FPENV-BROKEN at its entry, exit 4, nothing written, "
+            "for each register condition set alone, naming exactly that bit; FTZ+DAZ, ROUNDING+TRAPS and all four name "
+            "each; the admitted state runs, built for the native CPU too (rustc does not contract by default); "
+            "-C llvm-args=-fp-contract=fast with FMA names CONTRACT, and with TRAPS both; the canary fused by hand "
+            "names CONTRACT; the probes alone name ROUNDING, FTZ and DAZ (%d cases)" % len(cases),
+            "; ".join(misses))
+        reg_only = [c for c in cases if c[1] == "reg"]
+        unchecked = gen.replace("        orl_fpenv_enter();\n", "", 1)
+        missed = fpenv_cases(rs_build(unchecked, "rs-unchecked"), reg_only, home, "rs-unchecked")
+        plant("fpenv-check-not-called-rust", unchecked != gen and len(missed) == len(reg_only) - 1,
+              "with Rt::init's call to the check removed, %d of the %d register cases are not refused"
+              % (len(missed), len(reg_only) - 1))
 
 
 def e18_e22_rows(workdir):
@@ -1740,7 +1940,8 @@ def reporting_rows(arb, workdir, backends):
         code, out = unbuilt_court()
         row(code == 2 and "integrity INCOMPLETE (did not build: c99)" in out, "orl.py court exits 2, as 'run' does, "
             "when a backend did not build, and prints integrity INCOMPLETE (did not build: c99) (finding 6)", str(code))
-        exit_line = '    return 2 if (w["dissenting"] or w.get("build_failed") or w.get("stopped")) else 0\n'
+        exit_line = ('    return 2 if (w["dissenting"] or w.get("build_failed") or w.get("stopped") '
+                     'or w.get("fpenv_broken")) else 0\n')
         code, _ = unbuilt_court(planted("orl.py", [(exit_line, "    return 0\n")]))
         plant("court-exits-0-over-a-failed-build", code == 0, "with the exit before the repair, orl.py court exits 0 "
               "over an INCOMPLETE reading, so the row fails")
@@ -2238,6 +2439,7 @@ def main():
     redteam_v2_rows(arb, workdir, backends)
     e18_e22_rows(workdir)
     honesty_rows(workdir, backends)
+    fpenv_rows(workdir, backends)
     isolation_rows(backends)
     independence_rows(workdir, backends)
     compat_rows()

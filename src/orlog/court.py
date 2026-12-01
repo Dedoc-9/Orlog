@@ -388,10 +388,13 @@ def panel(comp, witness, ref_receipt_lines, ledger=(), r8=True):
     if agreed:
         names = sorted(witness.get("agreeing") or [])
         integrity = "AGREED (the reference and %s)" % ", ".join(names) if names else "AGREED"
-    elif (witness.get("build_failed") or witness.get("stopped")) and not witness.get("dissenting"):
+    elif (witness.get("build_failed") or witness.get("stopped") or witness.get("fpenv_broken")) and not witness.get(
+            "dissenting"):
         integrity = "INCOMPLETE (%s)" % "; ".join(
             ["did not build: " + ",".join(witness["build_failed"])] * bool(witness.get("build_failed")) +
-            ["stopped by the host: " + ",".join(witness["stopped"])] * bool(witness.get("stopped")))
+            ["stopped by the host: " + ",".join(witness["stopped"])] * bool(witness.get("stopped")) +
+            ["refused the floating-point state at entry: " + ",".join(witness["fpenv_broken"])]
+            * bool(witness.get("fpenv_broken")))
     else:
         integrity = "CONTESTED" if witness.get("backends") else "REFERENCE-ONLY"
     recs = {c["id"]: c for c in rc["claims"]}
@@ -487,8 +490,10 @@ def panel(comp, witness, ref_receipt_lines, ledger=(), r8=True):
             row["support"] = "UNSUPPORTED"
         row["grounding"] = "GROUNDED" if k in gr_lo else "UNGROUNDED"
         out.append(row)
-    if not agreed and (witness.get("build_failed") or witness.get("stopped")) and not witness.get("dissenting"):
-        sandwich = "VACUOUS (not every execution finished the run: a backend did not build or was stopped)"
+    if not agreed and (witness.get("build_failed") or witness.get("stopped") or witness.get("fpenv_broken")) \
+            and not witness.get("dissenting"):
+        sandwich = "VACUOUS (not every execution finished the run: a backend did not build or was stopped%s)" % (
+            ", or refused the floating-point state at its entry" if witness.get("fpenv_broken") else "")
     elif not agreed:
         sandwich = "VACUOUS (the backends did not all agree)"
     elif not sup_lo:
