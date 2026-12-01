@@ -17,6 +17,9 @@ checked before a cached program runs; runs never are cached, because a run is th
 Every backend run writes its trace, and src/verify_chain.py, run as a process of its own and never
 imported, recomputes each event-chain head from the trace's bytes; the court binds each receipt to
 what it prints (DH-2, DH-3).
+A compiled backend that refuses the floating-point state it finds at its entry (status 4, one
+FPENV-BROKEN line naming the failing bits, nothing written; DH-4) is reported for that backend as
+FPENV-BROKEN: it computed nothing, so it is neither an agreement nor a dissent.
 """
 import hashlib
 import json
@@ -42,6 +45,20 @@ BACKENDS = ("python", "c99", "rust")
 C_FLAGS = ["-std=c99", "-O2", "-ffp-contract=off", "-fno-fast-math", "-Wall", "-Wno-unused-variable",
            "-Wno-unused-but-set-variable", "-Wno-unused-function"]
 RS_FLAGS = ["--edition", "2021", "-O"]
+FPENV_EXIT = 4
+FPENV_LINE = re.compile(r"orlog: FPENV-BROKEN((?: (?:ROUNDING|FTZ|DAZ|CONTRACT|TRAPS))+)\r?\n")
+
+
+def fpenv_bits(r):
+    """The bits a compiled backend named when it refused the floating-point state it found at its entry (DH-4): status
+    4, no output, no receipt, and stderr exactly one FPENV-BROKEN line. [] for any other run. Such a run computed
+    nothing: it is reported for that backend, never read as a result, an agreement or a dissent."""
+    if r.get("exit") != FPENV_EXIT or r.get("out") is not None or r.get("receipt") is not None:
+        return []
+    m = FPENV_LINE.fullmatch(r.get("stderr") or "")
+    return m.group(1).split() if m else []
+
+
 VERDICT_KEYS = {"verdict", "valid", "passed", "healthy", "anomaly", "correct", "legal", "safe", "approved",
                 "score_is_good"}
 
@@ -350,6 +367,9 @@ class Arbiter:
             failed = [b for b in self.backends if results.get(b, {}).get("build") == "FAILED"]
             stopped = [b for b in self.backends if results.get(b, {}).get("stopped")]
             built = [b for b in self.backends if b not in failed and b not in stopped]
+            fpenv = {b: fpenv_bits(results[b]) for b in built}
+            fpenv = {b: bits for b, bits in fpenv.items() if bits}
+            built = [b for b in built if b not in fpenv]
             for b in built:
                 r = results[b]
                 ok = (r.get("receipt") is not None and receipt_core(r["receipt"]) == ref_core and ref_core is not None
@@ -357,6 +377,10 @@ class Arbiter:
                 (agree if ok else dissent).append(b)
             notes = [{"backend": b, "kind": "BUILD-FAILED", "detail": results[b]["error"][-600:]} for b in failed]
             notes += [{"backend": b, "kind": "STOPPED-BY-HOST", "detail": results[b]["stopped"]} for b in stopped]
+            notes += [{"backend": b, "kind": "FPENV-BROKEN", "bits": fpenv[b],
+                       "detail": "the program refused the floating-point state at its entry (%s): it computed "
+                                 "nothing and wrote no receipt" % " ".join(fpenv[b])}
+                      for b in self.backends if b in fpenv]
             if dissent:
                 ref_t = self.reference(comp, trace=True)
                 for b in dissent:
@@ -369,18 +393,22 @@ class Arbiter:
         # The kind is read over the backends that built. A failed build is reported in build_failed, never counted
         # as a dissent, and never as agreement either: the court holds no claim while one is missing (red team E8;
         # the documentation prosecution's F2, which found failed builds still listed as dissenting).
-        # A backend the host stopped (its wall-clock backstop) is likewise neither a dissent nor an agreement.
+        # A backend the host stopped (its wall-clock backstop) is likewise neither a dissent nor an agreement, and so
+        # is one that refused the floating-point state at its entry (FPENV-BROKEN, DH-4).
         if dissent:
             kind = ("REFERENCE-DISSENT" if len(dissent) == len(built) and len(built) >= 2 and self._agree_among(
                 [results[b] for b in dissent]) else "BACKEND-DISSENT")
         elif stopped:
             kind = "STOPPED-BY-HOST"
+        elif fpenv:
+            kind = "FPENV-BROKEN"
         elif failed:
             kind = "BUILD-FAILED"
         else:
             kind = "NONE"
         w["build_failed"] = failed
         w["stopped"] = stopped
+        w["fpenv_broken"] = [b for b in self.backends if b in fpenv]
         w.update({
             "seals": {"raw": comp.raw_seal, "text": comp.text_seal, "law": comp.law_seal, "law_words": comp.seal_words},
             "door": [e for e in comp.canon.events],

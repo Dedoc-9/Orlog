@@ -68,6 +68,8 @@ def cmd_run(a):
             name, comp.seal_words, w["reference"]["status"], ",".join(w["agreeing"]), ",".join(w["dissenting"]),
             w["dissent_kind"]) + ("  did not build [%s]" % ",".join(w["build_failed"]) if w["build_failed"] else "")
         line += "  stopped by the host [%s]" % ",".join(w["stopped"]) if w.get("stopped") else ""
+        line += ("  refused the floating-point state at entry [%s]" % ",".join(w["fpenv_broken"])
+                 if w.get("fpenv_broken") else "")
         print(line)
         for n in w["mismatch_notes"]:
             print("    NOTE %s" % json.dumps(n, sort_keys=True))
@@ -78,7 +80,7 @@ def cmd_run(a):
             art = witness_artifact(w)
             with open(os.path.join(a.witness, name + ".witness.json"), "wb") as fh:
                 fh.write(json.dumps(art, indent=1, sort_keys=True, ensure_ascii=True).encode("ascii"))
-        if w["dissenting"] or w.get("build_failed") or w.get("stopped"):
+        if w["dissenting"] or w.get("build_failed") or w.get("stopped") or w.get("fpenv_broken"):
             worst = max(worst, 2)
     return worst
 
@@ -118,9 +120,9 @@ def cmd_court(a):
     if a.json:
         with open(a.json, "wb") as fh:
             fh.write(json.dumps(court_artifact(comp, p), indent=1, sort_keys=True).encode("ascii"))
-    # as 'run' does: a dissent, a backend that did not build and a run the host stopped exit 2. A law's own refusal
-    # exits 0 under both, which is the owner's to rule
-    return 2 if (w["dissenting"] or w.get("build_failed") or w.get("stopped")) else 0
+    # as 'run' does: a dissent, a backend that did not build, a run the host stopped and a backend that refused the
+    # floating-point state at its entry exit 2. A law's own refusal exits 0 under both, which is the owner's to rule
+    return 2 if (w["dissenting"] or w.get("build_failed") or w.get("stopped") or w.get("fpenv_broken")) else 0
 
 
 def cmd_stamp(a):
