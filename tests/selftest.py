@@ -9,6 +9,7 @@ changes nothing is reported EQUIVALENT and asserted to stay so (an honest miss, 
 """
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import random
@@ -1013,9 +1014,9 @@ def isolation_rows(backends):
         used, cwds = [], []
 
         class Recording(arbiter_cls):
-            def run(self, cmd, tag, trace=False, cwd=None):
-                cwds.append(cwd)
-                return arbiter_cls.run(self, cmd, tag, trace=trace, cwd=cwd)
+            def run(self, cmd, tag, **kw):
+                cwds.append(kw.get("cwd"))
+                return arbiter_cls.run(self, cmd, tag, **kw)
 
         def mk(*args, **kw):
             d = fake(*args, **kw) if kw.get("prefix") == "arb-" else real(*args, **kw)
@@ -1033,18 +1034,20 @@ def isolation_rows(backends):
     def isolated(used, cwds):
         """Two folders, distinct, none left, and every run in one of them: a folder made and removed while the runs
         happened in the shared one had passed (the reporting pass's finding 18)."""
+        parents = [os.path.dirname(c) for c in cwds if c]
         return (len(used) == 2 and used[0] != used[1] and not any(os.path.exists(d) for d in used) and bool(cwds)
-                and all(c in used for c in cwds) and set(cwds) == set(used))
+                and len(parents) == len(cwds) and all(p in used for p in parents) and set(parents) == set(used))
     used, cwds = run_two(real)
     ok = isolated(used, cwds)
     # the folders' names are random, so the detail gives counts: a row's text must be the same on every run
     row(ok, "arbiter: each arbitration runs in a folder of its own inside the work folder, every one of its runs "
-        "there, and the folder is removed afterwards (two arbitrations, two folders, none left)",
+        "there (each backend in its own folder inside it, DH-3), and the folder is removed afterwards (two "
+        "arbitrations, two folders, none left)",
         "" if ok else "%d folder(s) for %d arbitrations, %d distinct, %d left, %d run(s) outside them" % (
             len(used), 2, len(set(used)), sum(1 for d in used if os.path.exists(d)),
             sum(1 for c in cwds if c not in used)))
-    shared_runs = planted("src/orlog/arbiter.py", [('r = self.run(cmd, "%s-%s" % (name, b), cwd=rundir)',
-                                                    'r = self.run(cmd, "%s-%s" % (name, b), cwd=self.workdir)')])
+    shared_runs = planted("src/orlog/arbiter.py", [('        home = os.path.join(rundir, backend)\n',
+                                                    '        home = self.workdir\n')])
     used, cwds = run_two(real, shared_runs.Arbiter)
     plant("run-folder-made-but-shared", not isolated(used, cwds),
           "under the plant each arbitration made and removed its own folder while its runs ran in the shared work "
@@ -1073,6 +1076,37 @@ def isolation_rows(backends):
     used, _ = run_two(constant)
     plant("arbiter-shares-a-run-folder", len(used) == 2 and used[0] == used[1],
           "under the plant both arbitrations ran in %s, so the row's two folders are one" % os.path.basename(shared))
+
+    # DH-3: each backend in each run has its own home, cache and temp folders, none left after the run
+    def layout(arbiter_cls):
+        seen = []
+
+        class Rec(arbiter_cls):
+            def dirs(self, rundir, tmproot, backend):
+                got = arbiter_cls.dirs(self, rundir, tmproot, backend)
+                seen.append((rundir, backend) + tuple(got))
+                return got
+        for src in (a_src, b_src):
+            Rec(wd, backends=backends).arbitrate(src, "dirs")
+        return seen
+
+    def separate(seen):
+        homes, caches, tmps = ([s[k] for s in seen] for k in (2, 3, 4))
+        return (len(seen) == 2 * len(backends) and all(len(set(x)) == len(seen) for x in (homes, caches, tmps))
+                and all(os.path.dirname(s[2]) == s[0] for s in seen)
+                and not any(os.path.exists(p) for s in seen for p in s[2:]))
+    seen = layout(Arbiter)
+    row(separate(seen), "arbiter (DH-3): each backend in each run has a folder, a build cache and a temp folder of its "
+        "own (two runs of %d backend(s): %d of each, all distinct), and none is left after its run" % (
+            len(backends), len(seen)))
+    sharing = planted("src/orlog/arbiter.py", [(
+        '        cache = os.path.join(home, "cache")\n        tmp = os.path.join(tmproot, backend)\n',
+        '        cache = os.path.join(self.workdir, "cache-shared", backend)\n'
+        '        tmp = os.path.join(self.workdir, "tmp-shared", backend)\n')])
+    plant("runs-share-a-directory", not separate(layout(sharing.Arbiter)), "with two runs forced to share one cache and "
+          "one temp folder per backend, the row's folders are not distinct and are left behind")
+    for left in ("cache-shared", "tmp-shared"):
+        shutil.rmtree(os.path.join(wd, left), ignore_errors=True)
 
 
 def honesty_rows(workdir, backends):
@@ -1549,9 +1583,10 @@ def orl_cli(*args, orl=None, court=None):
     copy of orl.py; court: a planted court module whose panel and ledger reader the command uses."""
     import io
     m = orl or ORL
-    saved = (m.panel, m.read_ledger, m.LedgerBroken)
+    saved = (m.panel, m.read_ledger, m.LedgerBroken, m.ReceiptBroken)
     if court is not None:
-        m.panel, m.read_ledger, m.LedgerBroken = court.panel, court.read_ledger, court.LedgerBroken
+        m.panel, m.read_ledger, m.LedgerBroken, m.ReceiptBroken = (court.panel, court.read_ledger, court.LedgerBroken,
+                                                                   court.ReceiptBroken)
     buf = io.StringIO()
     try:
         with contextlib.redirect_stdout(buf):
@@ -1561,7 +1596,7 @@ def orl_cli(*args, orl=None, court=None):
     except Exception as e:
         code = "TRACEBACK " + type(e).__name__
     finally:
-        m.panel, m.read_ledger, m.LedgerBroken = saved
+        m.panel, m.read_ledger, m.LedgerBroken, m.ReceiptBroken = saved
     return code, buf.getvalue()
 
 
@@ -1723,46 +1758,71 @@ def reporting_rows(arb, workdir, backends):
                            capture_output=True)
 
         def under_stand_in(arbiter_cls):
+            """The arbitration under the stand-in after a warm one, and a build into a cache found warm in a backend's
+            own folder (since DH-3 no cache outlives its run, so the row warms that folder itself)."""
+            from orlog.lower import Lowered
+            import shutil
             arbiter_cls(workdir, backends=("c99",)).arbitrate(read("examples/collatz.orl"), "rep-cache")  # warm
+            a = arbiter_cls(workdir, backends=("c99",))
+            home = os.path.join(workdir, "rep-cache-home")
+            shutil.rmtree(home, ignore_errors=True)
+            src = ARB.generate("c99", Lowered(compile_bytes(read("examples/collatz.orl"))))
+            a.build("c99", src, home)                                                                       # warm
             saved = os.environ.get("PATH", "")
             os.environ["PATH"] = standin + os.pathsep + saved
             try:
-                return arbiter_cls(workdir, backends=("c99",)).arbitrate(read("examples/collatz.orl"), "rep-cache")[1]
+                w = arbiter_cls(workdir, backends=("c99",)).arbitrate(read("examples/collatz.orl"), "rep-cache")[1]
+                try:
+                    how = a.build("c99", src, home)[1]
+                except (RuntimeError, OSError) as e:
+                    how = "FAILED (%s)" % type(e).__name__
+                w["warm_build"] = how
+                return w
             finally:
                 os.environ["PATH"] = saved
         w = under_stand_in(Arbiter)
-        row(os.path.exists(exe) and w["build_failed"] == ["c99"] and not w["agreeing"], "arbiter: with a stand-in "
-            "compiler first on PATH that builds nothing, a warm cache does not answer for it: BUILD-FAILED, as from an "
-            "empty folder (finding 7)", w["dissent_kind"])
+        row(os.path.exists(exe) and w["build_failed"] == ["c99"] and not w["agreeing"]
+            and w["warm_build"].startswith("FAILED"), "arbiter: with a stand-in compiler first on PATH that builds "
+            "nothing, a warm cache does not answer for it: BUILD-FAILED, as from an empty folder, and a build into a "
+            "cache found warm in the backend's folder fails too (finding 7; since DH-3 no cache outlives its run)",
+            "%s; warm build %s" % (w["dissent_kind"], w["warm_build"]))
         keyless = planted(ARBITER_PY, [
             ('key = sha((src + "\\0" + " ".join(flags) + ("\\0" + tool if tool else "")).encode("utf-8"))[:24]',
              'key = sha((src + "\\0" + " ".join(flags)).encode("utf-8"))[:24]'),
             ('if rec.get("toolchain") == tool and rec.get("exe_sha256") == file_sha(exe_abs):',
              'if rec.get("exe_sha256") == file_sha(exe_abs):')]).Arbiter
         w = under_stand_in(keyless)
-        plant("cache-ignores-toolchain", w["agreeing"] == ["c99"], "with the toolchain out of the key and the record, "
-              "the binary another compiler built answers for the stand-in, and the run reads %s, so the row fails"
-              % w["dissent_kind"])
+        plant("cache-ignores-toolchain", w["warm_build"] == "cached", "with the toolchain out of the key and the "
+              "record, the binary another compiler built answers for the stand-in from the warm cache (the build reads "
+              "%s), so the row fails" % w["warm_build"])
     if "python" in backends:
         from orlog.lower import Lowered
         src = ARB.generate("python", Lowered(compile_bytes(read("examples/collatz.orl"))))
-        cached = os.path.join(workdir, "cache", "python-%s.py" % ARB.sha((src + "\0").encode("utf-8"))[:24])
+        home = os.path.join(workdir, "rep-pycache-home")        # since DH-3 a cache lives in a backend's own folder
+        cached = os.path.join(home, "cache", "python-%s.py" % ARB.sha((src + "\0").encode("utf-8"))[:24])
         other = ARB.generate("python", Lowered(compile_bytes(read("examples/fall.orl")))).encode("utf-8")
 
         def tampered(arbiter_cls):
+            """A cached source of another law found in a backend's cache: what the build makes of it, and the run."""
+            os.makedirs(os.path.dirname(cached), exist_ok=True)
             with open(cached, "wb") as fh:
                 fh.write(other)
-            return arbiter_cls(workdir, backends=("python",)).arbitrate(read("examples/collatz.orl"), "rep-pycache")[1]
+            a = arbiter_cls(workdir, backends=("python",))
+            cmd, how, _ = a.build("python", src, home)
+            out = a.run(cmd, "rep-pycache", cwd=home).get("out")
+            ref = Interp(*(lambda c: (c.prog, c.an, c.law_seal, c.text_seal))(compile_bytes(
+                read("examples/collatz.orl")))).run()
+            return {"build": how, "same": out == bytes(ref.out)}
         w = tampered(Arbiter)
-        row(w["agreeing"] == ["python"] and w["backends"]["python"]["build"].startswith("rewritten"), "arbiter: a "
-            "cached Python source that is not this law's source is written again before it runs (finding 7)",
-            w["backends"]["python"]["build"])
+        row(w["same"] and w["build"].startswith("rewritten"), "arbiter: a cached Python source that is not this law's "
+            "source, found in a backend's cache, is written again before it runs, and the run's output is the "
+            "reference's (finding 7)", w["build"])
         trusting = planted(ARBITER_PY, [('        elif backend == "python":\n            with open(srcpath, "rb") as fh:',
                                          '        elif False:\n            with open(srcpath, "rb") as fh:')]).Arbiter
         w = tampered(trusting)
-        plant("python-cache-runs-as-found", w["dissent_kind"] != "NONE", "without the check, the cached file runs "
-              "another law's program and the run reads %s, so the row fails" % w["dissent_kind"])
-        Arbiter(workdir, backends=("python",)).arbitrate(read("examples/collatz.orl"), "rep-pycache")  # left whole
+        plant("python-cache-runs-as-found", not w["same"], "without the check, the cached file runs another law's "
+              "program and its output is not the reference's (build: %s), so the row fails" % w["build"])
+        Arbiter(workdir, backends=("python",)).build("python", src, home)  # left whole
 
     # 8. E10's class: both compilers refusing the 600-arm chain must fail the chain row
     if {"c99", "rust"} & set(backends):
@@ -1876,6 +1936,242 @@ def reporting_rows(arb, workdir, backends):
           "seal, so the row fails")
 
 
+# ------------------------------------------------------------------ defensive hardening DH-1 to DH-3 (drafts)
+LEDGER_CLAIM_A = b'{"kind": "claim", "claim_seal": "' + b"a" * 64 + b'", "note": "FIXTURE"}\n'
+LEDGER_CLAIM_B = b'{"kind": "claim", "claim_seal": "' + b"b" * 64 + b'", "note": "FIXTURE"}\n'
+LEDGER_THM = b'{"kind": "theorem", "name": "Nat.gcd_comm", "note": "FIXTURE"}\n'
+
+
+def thm_line(name):
+    return b'{"kind": "theorem", "name": ' + json.dumps(name).encode("ascii") + b', "note": "FIXTURE"}\n'
+
+
+LEDGER_REFUSALS = {     # refusal: [(case, ledger bytes, the line refused)]; the guard's line in court.py, and the plant
+    "no-final-newline": [("the last line without its newline", LEDGER_THM + LEDGER_CLAIM_A + LEDGER_CLAIM_B[:-1], 3),
+                         ("one line without its newline", LEDGER_THM[:-1], 1)],
+    "blank-line": [("a blank line between two lines", LEDGER_THM + b"\n" + LEDGER_CLAIM_A, 2),
+                   ("a blank line at the end", LEDGER_THM + LEDGER_CLAIM_A + b"\n", 3),
+                   ("a line of spaces", LEDGER_THM + b"   \n" + LEDGER_CLAIM_A, 2)],
+    "theorem-name": [("a space in the name", thm_line("Nat gcd_comm"), 1), ("a hyphen", thm_line("gcd-comm"), 1),
+                     ("a letter outside ASCII", thm_line("gcd_commé"), 1), ("an empty name", thm_line(""), 1),
+                     ("a name with a trailing space", LEDGER_CLAIM_A + thm_line("Nat.gcd_comm "), 2)],
+    "duplicate": [("two claim lines with one claim seal", LEDGER_CLAIM_A + LEDGER_THM + LEDGER_CLAIM_A, 3),
+                  ("two theorem lines with one name", LEDGER_THM + LEDGER_CLAIM_A + LEDGER_THM, 3)],
+}
+LEDGER_GUARDS = {
+    "no-final-newline": ('        if last and i == len(lines):\n', '        if False:\n'),
+    "blank-line": ('        if not raw.strip():\n            raise LedgerBroken(i, "a blank line (a ledger has none)")\n',
+                   '        if not raw.strip():\n            continue\n'),
+    "theorem-name": ('            if not THEOREM_NAME.fullmatch(e["name"]):\n', '            if False:\n'),
+    "duplicate": ('        if ident in seen:\n', '        if False:\n'),
+}
+
+
+def ledger_refused(court, path, body, line):
+    """'' when the reader refuses the ledger whole, LEDGER-BROKEN at that line; else what it did."""
+    with open(path, "wb") as fh:
+        fh.write(body)
+    try:
+        got = court.read_ledger(path)
+        return "read %d entries" % len(got)
+    except court.LedgerBroken as e:
+        return "" if str(e).startswith("LEDGER-BROKEN at line %d:" % line) else str(e)
+    except Exception as e:
+        return "TRACEBACK " + type(e).__name__
+
+
+def ledger_rows(workdir, backends):
+    """DH-1 (a draft): the ledger read whole or not at all, by the reader and by orl.py court."""
+    path = os.path.join(workdir, "dh1-ledger.jsonl")
+    with open(path, "wb") as fh:
+        fh.write(LEDGER_THM + LEDGER_CLAIM_A + LEDGER_CLAIM_B)
+    got = COURT.read_ledger(path)
+    row([e["_line"] for e in got] == [1, 2, 3], "ledger: a ledger of one theorem line and two claim lines, each ending "
+        "in its newline, is read whole (DH-1 control)", "%d entries" % len(got))
+    first = "python" if "python" in backends else backends[0]
+    collatz = os.path.join(ROOT, "examples", "collatz.orl")
+    for kind, cases in LEDGER_REFUSALS.items():
+        misses = [c for c, body, line in cases if ledger_refused(COURT, path, body, line)]
+        c, body, line = cases[0]
+        with open(path, "wb") as fh:
+            fh.write(body)
+        code, out = orl_cli("court", collatz, "--ledger", path, "--backends", first, "--workdir", workdir)
+        cli = code == 1 and out.startswith("LEDGER-BROKEN at line %d:" % line)
+        row(not misses and cli, "ledger (DH-1): %s is refused LEDGER-BROKEN at its line by the reader, never read in "
+            "part (%d case(s)), and by orl.py court (exit 1, no traceback)" % (kind, len(cases)),
+            "" if not misses and cli else "missed %s; orl.py court: %s %s" % (misses, code, out[:120]))
+        bare = planted(COURT_PY, [LEDGER_GUARDS[kind]])
+        survived = [c for c, body, line in cases if ledger_refused(bare, path, body, line)]
+        plant("ledger-accepts-" + kind, bool(survived), "without its guard the reader keeps %d of %d case(s) (%s), so "
+              "the row fails" % (len(survived), len(cases), "; ".join(survived[:2])))
+    with open(path, "wb") as fh:
+        fh.write(LEDGER_THM + LEDGER_THM.replace(b"Nat.gcd_comm", b"Nat.gcd_comm2"))
+    row(len(COURT.read_ledger(path)) == 2, "ledger (DH-1): two theorem lines with different canonical names are two "
+        "lines, not duplicates")
+
+
+def receipt_refused(fn):
+    """'' when fn raises RECEIPT-BROKEN; else what it did."""
+    try:
+        fn()
+        return "accepted"
+    except COURT.ReceiptBroken:
+        return ""
+    except Exception as e:
+        return "TRACEBACK " + type(e).__name__
+
+
+def with_receipt(w, b, new):
+    """A copy of witness w whose backend b's receipt record is new."""
+    w2 = json.loads(json.dumps(w))
+    w2["chain"]["receipts"][b] = new
+    return w2
+
+
+def receipt_rows(arb, workdir, backends):
+    """DH-2 (a draft): receipts read by their exact grammar; each backend's bound to its run's event chain."""
+    raw = read("examples/collatz.orl")
+    comp, w, ref = arb.arbitrate(raw, "dh2")
+    rb = ref.receipt()
+    bound = COURT.bind_receipts(w)
+    p = COURT.panel(comp, w, rb, [])
+    lines_form = COURT.panel(comp, w, parse_receipt(rb), [])
+    ok = (bound == sorted(backends) and w["chain"]["verifier_exit"] == 0 and p["summary"]["run"] == "COMPLETED"
+          and p["rows"] == lines_form["rows"])
+    row(ok, "court (DH-2): every backend's receipt is read by its exact grammar and bound to the head the stand-alone "
+        "verifier recomputed from its trace (%s), and the reading from the receipt's bytes equals the reading from its "
+        "lines" % ",".join(bound), "" if ok else str(w["chain"]["verifier"])[:300])
+    b0 = sorted(backends)[0]
+    rec = w["chain"]["receipts"][b0]
+    text = rec["receipt"]
+    claim_at = text.index("\nclaim ") + 1
+    torn_bytes = rb[:rb.index(b"\nend\n") - 3]
+    torn_lines = parse_receipt(rb)
+    k = max(i for i, l in enumerate(torn_lines) if l.startswith("claim "))
+    torn_lines[k] = " ".join(torn_lines[k].split(" ")[:4])
+    misses = [m for m in (
+        receipt_refused(lambda: COURT.panel(comp, w, torn_bytes, [])),
+        receipt_refused(lambda: COURT.panel(comp, w, torn_lines, [])),
+        receipt_refused(lambda: COURT.panel(comp, with_receipt(w, b0, dict(rec, receipt=text[:claim_at + 9])), rb,
+                                            []))) if m]
+    plant("receipt-torn-line", not misses, "a receipt torn mid-line (the reference's bytes, its parsed lines with its "
+          "last claim line cut to four fields, and the %s receipt cut inside its first claim line) is refused "
+          "RECEIPT-BROKEN, never a traceback%s" % (b0, (": " + "; ".join(misses)) if misses else ""))
+    extra = text[:text.index("\n", claim_at)] + " 0" + text[text.index("\n", claim_at):]
+    lines_x = parse_receipt(rb)
+    lines_x[k] = lines_x[k] + " 0"
+    misses = [m for m in (
+        receipt_refused(lambda: COURT.panel(comp, w, lines_x, [])),
+        receipt_refused(lambda: COURT.panel(comp, with_receipt(w, b0, dict(rec, receipt=extra)), rb, [])),
+        receipt_refused(lambda: COURT.panel(comp, w, rb.replace(b"\nops ", b"\nops 0 "), []))) if m]
+    plant("receipt-extra-field", not misses, "a claim line with an eighth number (the reference's lines and the %s "
+          "receipt) and an ops line with a second field are refused RECEIPT-BROKEN%s" % (
+              b0, (": " + "; ".join(misses)) if misses else ""))
+    head = text.split("\ntrace-head ")[1][:64]
+    forged = text.replace("\ntrace-head " + head, "\ntrace-head " + hashlib.sha256(head.encode()).hexdigest())
+    w_forged = with_receipt(w, b0, dict(rec, receipt=forged))
+    miss = receipt_refused(lambda: COURT.panel(comp, w_forged, rb, []))
+    plant("receipt-forged-head", not miss, "the %s receipt with another well-formed trace-head is refused "
+          "RECEIPT-BROKEN: its head is not the one the verifier recomputed from its trace%s" % (b0, miss and ": " + miss))
+    if len(backends) > 1:
+        b1 = sorted(backends)[1]
+        miss = receipt_refused(lambda: COURT.panel(comp, with_receipt(w, b0, w["chain"]["receipts"][b1]), rb, []))
+        miss2 = receipt_refused(lambda: COURT.panel(comp, with_receipt(w, b0, dict(w["chain"]["receipts"][b1],
+                                                                                    backend=b0)), rb, []))
+        plant("receipt-moved-to-another-backend", not miss and not miss2, "the %s receipt in %s's place (its record "
+              "as it was, and relabelled %s) is refused RECEIPT-BROKEN: it names the backend %s%s" % (
+                  b1, b0, b0, b1, (": " + miss + miss2) if miss or miss2 else ""))
+    w2 = arb.arbitrate(raw, "dh2")[1]
+    miss = receipt_refused(lambda: COURT.panel(comp, with_receipt(w, b0, w2["chain"]["receipts"][b0]), rb, []))
+    plant("receipt-moved-to-another-run", not miss and w2["chain"]["run"] != w["chain"]["run"], "the %s receipt of "
+          "another run of the same law (its bytes identical) is refused RECEIPT-BROKEN: it names that run%s" % (
+              b0, miss and ": " + miss))
+    unbound = planted(COURT_PY, [("    bind_receipts(witness)\n    agreed =", "    agreed =")])
+    plant("court-skips-receipt-binding", unbound.panel(comp, w_forged, rb, [])["summary"]["run"] == "COMPLETED",
+          "without the binding the court reads the run over the forged head, so the forged-head row fails")
+    if "python" in backends:
+        torn_py = py_mutant(PY_RECEIPT, r'fh.write(("\n".join(lines)).encode("ascii"))')
+
+        class Tearing(Arbiter):
+            def __init__(self, wd, backends=None, **kw):
+                Arbiter.__init__(self, wd, backends=("python",), mutate=torn_py)
+        saved = ORL.Arbiter
+        ORL.Arbiter = Tearing
+        try:
+            code, out = orl_cli("court", os.path.join(ROOT, "examples", "collatz.orl"), "--backends", "python",
+                                "--workdir", workdir)
+        finally:
+            ORL.Arbiter = saved
+        row(code == 1 and out.startswith("RECEIPT-BROKEN in the python receipt: its last line has no final newline"),
+            "orl.py court over a Python backend whose receipt has no final newline prints RECEIPT-BROKEN and exits 1, "
+            "no traceback and no reading (DH-2)", "%s %s" % (code, out[:160]))
+
+
+def chain_rows(arb, workdir, backends):
+    """DH-3 (a draft): the stand-alone verifier, its known answers, and each backend's own folders in each run."""
+    import subprocess
+    cc = run_python(os.path.join(ROOT, "src", "check_chain.py"))
+    ka = run_python(os.path.join(ROOT, "src", "verify_chain.py"), "--known-answers")
+    ref_heads = cc.stdout.splitlines()
+    ok = (cc.returncode == 0 and len(ref_heads) == 4 and ka.returncode == 0 and ka.stdout.splitlines()[:4] == ref_heads
+          and ka.stdout.splitlines()[4:] == ["KNOWN ANSWERS 4/4"])
+    row(ok, "verifier (DH-3): src/verify_chain.py, run as its own process, recomputes src/check_chain.py's four "
+        "reference heads (RUNTIME-SPEC section 9) as its known answers", "" if ok else " | ".join(
+            ka.stdout.splitlines())[-200:])
+    imp = re.compile(r"^\s*(?:import|from)\s+verify_chain\b|import_module\(\s*['\"]verify_chain", re.M)
+
+    def importers(extra=""):
+        found = [n for n in ("orl.py",) if imp.search(open(os.path.join(ROOT, n), encoding="utf-8").read() + extra)]
+        for fn in sorted(os.listdir(os.path.join(ROOT, "src", "orlog"))):
+            if fn.endswith(".py") and imp.search(open(os.path.join(ROOT, "src", "orlog", fn), encoding="utf-8").read()):
+                found.append(fn)
+        return found
+    runs_it = "VERIFY_PY = os.path.join(ROOT, \"src\", \"verify_chain.py\")" in open(
+        os.path.join(ROOT, "src", "orlog", "arbiter.py"), encoding="utf-8").read()
+    row(not importers() and runs_it, "verifier (DH-3): nothing in orl.py or src/orlog/ imports verify_chain; the arbiter "
+        "runs it by its path as a process", str(importers()))
+    plant("harness-imports-the-verifier", bool(importers("\nfrom verify_chain import chain\n")), "an orl.py that "
+          "imports the verifier is found by the row's scan")
+    comp, w, ref = arb.arbitrate(read("examples/fall.orl"), "dh3")
+    v = w["chain"]["verifier"]
+    ok = (w["chain"]["verifier_exit"] == 0 and len(v) == len(backends)
+          and all(x.split(" ")[:3] == ["VERIFIED", b, w["chain"]["run"]] for x, b in zip(v, backends)))
+    row(ok, "verifier (DH-3): every backend's run wrote its trace, and the verifier recomputed each head from the "
+        "trace's bytes and found it equal to the receipt's, in this run (%d lines VERIFIED)" % len(v),
+        "" if ok else str(v)[:300])
+    d = os.path.join(workdir, "dh3-verify")
+    os.makedirs(d, exist_ok=True)
+    it = Interp(comp.prog, comp.an, comp.law_seal, comp.text_seal, trace=True).run()
+    trace = ("\n".join(it.trace) + "\n").encode("ascii")
+    receipt = it.receipt("reference")
+
+    def verdict(tr, rc):
+        with open(os.path.join(d, "t.trace"), "wb") as fh:
+            fh.write(tr)
+        with open(os.path.join(d, "t.receipt"), "wb") as fh:
+            fh.write(rc)
+        r = subprocess.run([sys.executable, "-I", "-B", os.path.join(ROOT, "src", "verify_chain.py"), comp.law_seal,
+                            "plant", "reference", "t.trace", "t.receipt"], capture_output=True, cwd=d)
+        return r.returncode, r.stdout.decode("ascii", "replace").strip()
+    code, out = verdict(trace, receipt)
+    row(code == 0 and out.startswith("VERIFIED reference plant %d " % it.events), "verifier (DH-3): the reference's own "
+        "trace and receipt for the same law verify (%d events)" % it.events, out[:120])
+    mid = trace.index(b"\n", len(trace) // 2) + 1
+    sp = trace.index(b" ", trace.index(b" ", trace.index(b" ", mid) + 1) + 1) + 1
+    flipped = trace[:sp] + (b"0" if trace[sp:sp + 1] != b"0" else b"1") + trace[sp + 1:]
+    code, out = verdict(flipped, receipt)
+    plant("verifier-trace-byte-changed", code == 1 and out.startswith("BROKEN reference plant trace line"),
+          "one byte of a trace line's payload changed: %s" % out[:140])
+    end = trace.index(b"\n", mid)
+    other = trace[:end - 64] + hashlib.sha256(trace[end - 64:end]).hexdigest().encode("ascii") + trace[end:]
+    code1, out1 = verdict(other, receipt)
+    forged = receipt.replace(b"\ntrace-head " + it.head.hex().encode(), b"\ntrace-head " + b"0" * 64)
+    code2, out2 = verdict(trace, forged)
+    plant("verifier-head-changed", code1 == 1 and code2 == 1 and "its head is not the chain" in out1
+          and "is not the trace's" in out2, "a trace line's head changed (%s) and the receipt's head changed (%s)" % (
+              out1[:80], out2[:80]))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--backends", default="python,c99,rust")
@@ -1909,6 +2205,9 @@ def main():
     law_plants(arb)
     backend_plants(workdir, backends)
     reference_dissent_plant(workdir, backends)
+    ledger_rows(workdir, backends)
+    receipt_rows(arb, workdir, backends)
+    chain_rows(arb, workdir, backends)
     passed = sum(1 for ok, _ in ROWS if ok)
     print("ORLOG SELFTEST %d/%d  (backends: %s)" % (passed, len(ROWS), ",".join(backends)))
     return 0 if passed == len(ROWS) else 1
