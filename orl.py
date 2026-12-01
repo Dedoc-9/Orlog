@@ -15,8 +15,9 @@ import sys
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 
-from orlog.arbiter import Arbiter, BACKENDS, witness_artifact, parse_receipt  # noqa: E402
-from orlog.court import panel, court_artifact, read_ledger, claim_seals, LedgerBroken  # noqa: E402
+from orlog.arbiter import Arbiter, BACKENDS, witness_artifact  # noqa: E402
+from orlog.court import (panel, court_artifact, read_ledger, claim_seals, LedgerBroken, ReceiptBroken,  # noqa: E402
+                         THEOREM_NAME)
 from orlog.front import compile_bytes  # noqa: E402
 from orlog.seal import stamp  # noqa: E402
 
@@ -97,7 +98,12 @@ def cmd_court(a):
     except LedgerBroken as e:               # fail closed: no reading of a broken ledger, never a traceback
         print(str(e))
         return 1
-    p = panel(comp, w, parse_receipt(ref.receipt()), ledger)
+    try:
+        # the reference's receipt as its bytes, read by its exact grammar; each backend's bound to its chain (DH-2)
+        p = panel(comp, w, ref.receipt(), ledger)
+    except ReceiptBroken as e:              # fail closed: no reading over a broken receipt, never a traceback
+        print(str(e))
+        return 1
     # the run first: a refusal outside every claim, and a backend that did not build, were invisible in the reading
     # and the exit status (the reporting pass's finding 6)
     print("run %s" % p["summary"]["run"])
@@ -168,6 +174,9 @@ def cmd_ratify(a):
 def cmd_ratify_theorem(a):
     if not a.note:
         print("a ratification needs --note: say what you checked")
+        return 1
+    if not THEOREM_NAME.fullmatch(a.name):  # the ledger refuses it whole, never normalizing it (DH-1): nothing written
+        print("not a canonical theorem name (letters, digits, '_' and '.' only): %r; nothing written" % a.name)
         return 1
     append_ledger(a.ledger or DEFAULT_LEDGER, {"kind": "theorem", "name": a.name, "note": a.note,
                                                "by": "a person at this console"})
