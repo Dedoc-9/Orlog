@@ -831,6 +831,23 @@ WRONG_REACHES = [       # (what is read wrongly, its reading in syntax.py, the o
 ]
 
 
+def random_law_rows():
+    """The two front ends on whole laws that run; diff_twin's texts are mostly refused."""
+    import random_laws
+    ends, bad = random_laws.compare(150, 1)
+    row(not bad and set(ends) == {"COMPLETED", "REFUSED"} and ends["COMPLETED"] >= 75, "independence: 150 random laws, "
+        "typed by construction (tests/random_laws.py), give one receipt on the reference and the twin; %d complete, %d "
+        "refuse at run time" % (ends.get("COMPLETED", 0), ends.get("REFUSED", 0)), "; ".join(n for n, _, _ in bad[:5]))
+    what, old, new = next(w for w in WRONG_REACHES if w[0].startswith("the integer part"))
+    saved, FRONT.parse_program = FRONT.parse_program, misreading(old, new)
+    try:
+        bad = random_laws.compare(60, 1)[1]
+    finally:
+        FRONT.parse_program = saved
+    plant("random-laws-misread", bool(bad), "a front end in which %s, on which all four executions would agree: %d of 60 "
+          "laws differ from the twin" % (what, len(bad)))
+
+
 def reaches_missed(parse=None):
     """[(sentence, what it gave, what it must give)] on the reference, each sentence alone, by the parser given."""
     saved, out = FRONT.parse_program, []
@@ -860,11 +877,7 @@ def reach_rows(arb):
         "worked to by hand, on the reference and [%s]" % (sum(map(len, REACHES.values())), ",".join(arb.backends)),
         "; ".join("%s: %s, not %s" % m for m in missed[:6]))
     for what, old, new in WRONG_REACHES:
-        mod = planted("src/orlog/syntax.py", [(old, new)])
-        for k, v in vars(SYNTAX).items():               # the copy builds the front end's own nodes
-            if isinstance(v, type) and k != "StmtParser":
-                setattr(mod, k, v)
-        missed = reaches_missed(mod.parse_program)
+        missed = reaches_missed(misreading(old, new))
         plant("reach-" + what.replace(" ", "-"), bool(missed), "%d sentence(s) come out otherwise: %s" % (
             len(missed), "; ".join("%s: %s, not %s" % m for m in missed[:2])))
 
@@ -898,6 +911,37 @@ READ_AS = [         # (a sentence, the same as the note reads it back)
      "the square root of (the negation of -6.5 rounded to an integer)"),
     ('"[true]" is "" followed by the list true and it is not the case that false and true',
      '"[true]" is "" followed by (the list true) and (it is not the case that false) and true')]
+
+
+def document_rows():
+    """Sentences of the documents that the tree can contradict without another row seeing it."""
+    said = {p: read(p).decode("utf-8") for p in ("tests/compat/README.md", "twin/twin.py", "SPEC.md", "README.md",
+                                                 "AGENTS.md")}
+    v04 = set(said["twin/twin.py"].split('RESERVED = frozenset("""')[1].split('"""')[0].split())    # the twin is v0.4's
+
+    def unnamed(text):
+        return sorted(w for w in SYNTAX.RESERVED - v04 if "`%s`" % w not in text)
+    text = said["tests/compat/README.md"]
+    row(not unnamed(text), "documents: each word reserved since v0.4, by which a text that ran is refused, is named where "
+        "COMPAT-0 says what it holds", str(unnamed(text)))
+    plant("a-new-word-not-named", unnamed(text.replace("`power`", "")) == ["power"], "with one left out the row fails")
+
+    def unquoted(readme):               # recorded again, these files and README's figures change together
+        last = {p: read("evidence/selftest-%s.txt" % p).decode("utf-8").splitlines()[-1] for p in ("run", "python-only")}
+        quoted = {"run": "reads `%s`" % last["run"], "python-only": "reads `%s`" % last["python-only"].split()[2]}
+        return [p for p in sorted(quoted) if quoted[p] not in readme]
+    row(not unquoted(said["README.md"]), "documents: README quotes the summaries of the recorded self-tests as the files "
+        "have them", str(unquoted(said["README.md"])))
+    plant("a-summary-misquoted", unquoted(said["README.md"].replace("reads `ORLOG SELFTEST ", "reads `ORLOG SELFTEST 1"))
+          == ["run"], "a digit too many in that sentence alone, whatever the figure is, and the row fails")
+
+    def lists_without(newest):
+        return [p for p in ("README.md", "AGENTS.md") if "§%s" % newest not in
+                said[p].split("read with its amendments")[1].split("\n- ")[0]]
+    newest = re.findall(r"^## (\d+)\. Amendments", said["SPEC.md"], re.M)[-1]
+    row(not lists_without(newest), "documents: the lists of SPEC's amendments in README and AGENTS reach the newest, §" +
+        newest, str(lists_without(newest)))
+    plant("an-amendment-not-listed", lists_without("17") == ["README.md", "AGENTS.md"], "a §17 would be missed in both")
 
 
 def reading_missed():
@@ -2333,6 +2377,22 @@ def honesty_rows(workdir, backends):
     row(ok, "host budget: a loop of 10^9 iterations under a budget of 10^5 counted operations is stopped by the host "
         "at the same operation twice (%s): STOPPED-BY-HOST, no receipt, not a refusal; a program within the budget "
         "runs and agrees" % stops[0][3], "" if ok else str(stops))
+    # a rule is worked out again at each use, so a chain of rules that each name the one before twice doubles its
+    # operations with every rule: this one Say holds 786,431 of them, and the budget is not looked at among them
+    lines = ["§1 Define r1 as 1."] + ["§%d Define r%d as the larger of r%d and r%d." % (k, k, k - 1, k - 1)
+                                       for k in range(2, 20)] + ["§20 Say r19."]
+    got = []
+    for last in ([], ["§21 Say 1."]):
+        comp = compile_bytes(prog(*lines + last))
+        it = Interp(comp.prog, comp.an, comp.law_seal, comp.text_seal, budget=10 ** 5)
+        try:
+            got.append("%s after %d operations" % (it.run().status, it.ops))
+        except INTERP.HostStop as e:
+            got.append(str(e))
+    ok = got == ["COMPLETED after 786431 operations",
+                 "STOPPED-BY-HOST after 786431 counted operations (budget 100000)"]
+    row(ok, "host budget: the check is made before each statement (SPEC §12): one Say over 19 doubled rules goes past a "
+        "budget of 10^5 and ends, and the statement after it is not run", "" if ok else str(got))
     torn = os.path.join(workdir, "torn.jsonl")
     with open(torn, "wb") as fh:
         fh.write(b'{"by": "x", "kind": "theorem", "name": "t", "note": "n"}\n{"kind": "claim", "claim_se')
@@ -5104,6 +5164,9 @@ def arbiter_fault_rows(workdir, backends):
         if (n.get("exit"), n.get("stderr")) != (1, "planted: it died") or "may have failed later" not in n.get(
                 "detail", ""):
             bad.append("the end")
+        n = tried(arbiter_cls, leaves("d[:%d] + b'junk\\n' + d[%d:]" % (one, one + two)))[1]
+        if n.get("first_divergent_event") != 2 or "trace ends" in n.get("detail", "trace ends"):
+            bad.append("a line that is no event, with whole ones after it")
         for f, (edit, differs, kind, clause) in fields.items():
             w, n = tried(arbiter_cls, spoilt((chain, edit + chain)))
             if (n.get("differs"), n.get("backend_event_kind"), n.get("backend_clause")) != (differs, kind, clause):
@@ -5114,8 +5177,8 @@ def arbiter_fault_rows(workdir, backends):
         return not bad, "not told: " + ", ".join(bad)
     ok, told = told_apart(Arbiter)
     row(ok, "arbiter: the note of a program that failed gives its exit status, its last word on stderr, and that it may "
-        "have failed later than its trace ends; where two payloads are equal it names what differs, the kind, the "
-        "clause or the chain's head", "" if ok else told)
+        "have failed later than its trace shows, and says of no trace that goes on that it ends; where two payloads are "
+        "equal it names what differs, the kind, the clause or the chain's head", "" if ok else told)
     mute = planted(ARBITER_PY, [('                note["differs"] = [f for f, x, y in zip(TRACE_FIELDS, a, got) if x != y]\n',
                                  "")])
     ok, told = told_apart(mute.Arbiter)
@@ -5124,6 +5187,9 @@ def arbiter_fault_rows(workdir, backends):
     curt = planted(ARBITER_PY, [('        if run.get("exit") != 0:            # how', '        if False:  # how')])
     ok, told = told_apart(curt.Arbiter)
     plant("note-hides-how-it-ended", not ok, "without the program's end the note names an event and no failure: " + told)
+    ends_there = planted(ARBITER_PY, [("its trace has no whole event here: ", "its trace ends here: ")])
+    ok, told = told_apart(ends_there.Arbiter)
+    plant("a-trace-that-goes-on-said-to-end", not ok, "with the former words the row fails: " + told)
     words = [told_apart(planted(ARBITER_PY, [e]).Arbiter)[0] for e in (
         ("said[-1][:300]", "said[0][:300]"), (' and not x.startswith("note: ")]', "]"))]
     plant("note-quotes-another-word", not any(words), "with the first line of stderr quoted, or the last one though it is "
@@ -5826,6 +5892,42 @@ def command_rows(workdir):
                                          'print("%s  %s" % (r["clause"], r["text"][:110]))')]))
     plant("claim-printed-cut", not ok, "cut at 110 characters, with no sign of the cut, it ends: ..." + told)
 
+    # 10. the reading that README.md quotes is the one the command prints
+    def quoted(orl=None):
+        text = read("README.md").decode("utf-8")
+        at = text.index("The court's reading, here (`python -B orl.py court examples/plankton.orl`")
+        block = text[at:].split("```\n")[1].splitlines()
+        out = said("court", os.path.join(ROOT, "examples", "plankton.orl"), *run_opts, orl=orl)[1]
+        out = out.replace("(the reference and python)", "(the reference and c99, python, rust)").splitlines()
+        return len(block) > 12 and block == out[:len(block)], next(
+            ("%r, printed %r" % (a, b) for a, b in zip(block, out) if a != b), "%d lines" % len(block))
+    ok, told = quoted()
+    row(ok, "README.md: its quoted reading of examples/plankton.orl is what orl.py court prints first, line for line "
+        "(the backends' names aside: this row runs one)", "" if ok else told)
+    ok, told = quoted(planted("orl.py", [('"undeclared", "declared_leaves",\n', '"declared_leaves",\n')]))
+    plant("quoted-reading-out-of-date", not ok, "when the command no longer prints a line that README quotes: " + told)
+
+    # 11. what README.md says of the ground, beside what the court does with two ratified claims
+    bare = put("bare.orl", "§1 Let x be 1.", "§2 We claim that x is positive, by the owner.")
+    kinds = []
+    for law in (bare, owner):
+        led = fresh("ground.jsonl")
+        said("ratify", law, "--claim", "2", *note, "--ledger", led)
+        out = said("court", law, "--ledger", led, *run_opts)[1].split("\n§3 ")[0]
+        kinds.append(tuple(re.findall(r"    (?:grounding|grounded_by) +(.*)\n", out)) + ("UNDECLARED-DEP" in out,))
+    does = kinds == [("UNGROUNDED", True), ("GROUNDED", "testimony", False)]
+
+    def says(text):
+        part = " ".join(text.split("## Where the ground ends\n")[1].split("\n## ")[0].split())
+        return "(R9)" in part and "(R10)" in part and "untyped" not in part and "until a backward slice" not in part
+    text = read("README.md").decode("utf-8")
+    row(does and says(text), "README.md, 'Where the ground ends': a ratified claim that reaches a constant nothing "
+        "names is not grounded, and a grounded one names its kind of ground; the paragraph says both (R10, R9)",
+        "" if does and says(text) else "the court %s, the paragraph %s" % (kinds, says(text)))
+    head = "Its limits, in the order they matter: "
+    plant("ground-paragraph-out-of-date", text.count(head) == 1 and not says(text.replace(
+        head, head + "terminals are untyped; ")), "with a limit that R9 has removed put back, the paragraph is false")
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -5848,6 +5950,8 @@ def main():
     long_numeral_rows()
     spec_rows()
     reach_rows(arb)
+    random_law_rows()
+    document_rows()
     reading_rows()
     escape_rows()
     tiny_rows()

@@ -123,6 +123,7 @@ any smoke byte or any plant verdict that differs on a re-run.
     statement ends and replaced buffers on each store, and the contract says so (RUNTIME-SPEC §4a). `orl_l_free`
     stays, and the generator does not call it. Its comment in `orlog_rt.h` ("the runtime never frees one") is stale,
     and is to be corrected with the header's next change, so that the recorded runs of this round stay of one header.
+    *(2026-12-24: corrected.)*
 
 ## Findings about the spec and numeric_ref
 

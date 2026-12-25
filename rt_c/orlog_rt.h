@@ -1355,7 +1355,8 @@ static inline void orl_l_pop(orl_list *l, uint32_t c) {
 
 static inline int64_t orl_l_len(const orl_list *l) { return (int64_t)l->len; }
 
-/* Not in the contract: releases a list's slots (the runtime never frees one). */
+/* Not in the contract: releases a list's slots. A generated program does not call it: its statements release their
+   temporaries, and a store the buffer it replaces (RUNTIME-SPEC section 4a). */
 static inline void orl_l_free(orl_list *l) {
     free(l->v);
     l->v = NULL;

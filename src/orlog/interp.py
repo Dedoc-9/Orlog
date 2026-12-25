@@ -57,9 +57,10 @@ def room_for(links):
 
 class HostStop(Exception):
     """The host's budget of counted operations ran out. Not a refusal: the law said nothing, so there is no receipt
-    and no event. Checked at every statement's entry, and no statement runs unbounded (expressions and rules hold no
-    loops, and a loop's body is never empty), so a stop comes at the first statement past the budget, the same on
-    every host (the use-case review found that nothing bounded a run, 2026-10-25)."""
+    and no event. Checked immediately before each statement is run and nowhere else, so a stop comes at the first of
+    those checks past the budget, the same on every host (the use-case review found that nothing bounded a run,
+    2026-10-25). Every run ends, but between two checks the budget bounds nothing: a rule is worked out again at each
+    use, and a chain of them, each using the one before it twice, doubles the operations with every rule."""
 
     def __init__(self, ops, budget):
         Exception.__init__(self, "STOPPED-BY-HOST after %d counted operations (budget %d)" % (ops, budget))

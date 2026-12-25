@@ -217,8 +217,9 @@ def generate(backend, low):
     raise ValueError(backend)
 
 
-OPS_BUDGET = 10 ** 8        # counted operations the reference may run before the host stops it: a cost of one each,
-                            # never a time (DOCTRINE.md section 8), since copying a long list is one operation
+OPS_BUDGET = 10 ** 8        # counted operations past which the host stops the reference before its next statement (SPEC
+                            # section 12), never within one: a cost of one each, never a time (DOCTRINE.md section 8),
+                            # since copying a long list is one operation
 RUN_TIMEOUT = 600           # seconds a backend program may run: a wall-clock backstop, host-dependent
 START_TRIES = 20            # starts of a program the system finds busy (ETXTBSY) before that error stands: see run
 RUN_TAG = "run"             # a run's files are run-<backend>.out and so on: ASCII and short, never the law file's name
@@ -671,8 +672,9 @@ class Arbiter:
                 if a[1:3] != got[1:3]:
                     note["backend_event_kind"], note["backend_clause"] = got[1], labels.get(got[2], "?")
             elif not got and run.get("exit") != 0:
-                note["detail"] = ("the program failed (exit %s) and its trace ends here: what it had not yet written "
-                                  "out is lost, so it may have failed later than this event" % run.get("exit"))
+                note["detail"] = ("the program failed (exit %s) and its trace has no whole event here: what it had not "
+                                  "yet written out is lost, so it may have failed later than this event"
+                                  % run.get("exit"))
         ro, bo = bytes(ref.out), run.get("out") or b""
         off = next((i for i in range(min(len(ro), len(bo))) if ro[i] != bo[i]), None)
         if off is None and len(ro) != len(bo):
