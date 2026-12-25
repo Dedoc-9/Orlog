@@ -621,7 +621,8 @@ twin's third round found it. The results are in §14.)
 
 **PREMISE-TARGET, narrowed (DH-6, 2026-12-06: the owner's ruling DS-2 (a), adopted by his representation).** A
 premise names a claim's clause, as item 32 says, or a definition: a Let, a Set, an Increase or a Decrease, or a rule's
-Define. Any other clause is still `PREMISE-TARGET`, at the same point of phase 6 (a claim checks its premises last).
+Define. Any other clause is still `PREMISE-TARGET`, at the same point of phase 6 (a claim checks its premises last);
+an If is one, whatever it holds inline, so a Let or a Set is written in a block to be named.
 A definition named as a premise is a declared leaf. It enters the claim's law statement by its clause id, as a claim
 premise does, so the claim's seal and any ratification of it sign it by name. It is not a claim: it is never
 evaluated, has no support of its own and grounds nothing by itself. Its one effect is in the court's rule R10, where a

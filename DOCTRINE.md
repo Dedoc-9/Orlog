@@ -368,7 +368,9 @@ trustworthiness of Ørlǫg's ground is not auditable by reading code.
      ratification signs it by name, and it grounds nothing by itself. Anything else uncovered reads
      UNDECLARED-DEPENDENCY, and what the slicer cannot compute reads UNRESOLVED; both withhold GROUNDED and nothing
      else. `orl.py court` prints both graphs, the declared one first. The plankton parable's §6 is the case: two
-     constants nothing names.
+     constants nothing names. A constant written inline in an If (`If c, set k to 8.`) is asked for too, where the claim
+     can rest on it. No premise can name the If (PREMISE-TARGET), so to be declared it is written in a block, as a
+     clause of its own.
    - **What is still not.** A declared constant's value: a RESOLVED slice says only that what the condition can
      depend on is named, never that it is right. A dependence the lowering drops: the slice is of the lowered
      program, which the reference never runs, so a lowering defect the slicer reads faithfully is invisible to it
