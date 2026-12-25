@@ -81,6 +81,8 @@ def lines_of(out):
 
 def run(raw, wd):
     """-> (law bytes, status, output lines), or (None, refusal, None) when the text does not compile."""
+    if PLANT == "compiler-raises":
+        raise ValueError("planted: the compiler raises")
     comp, w, ref = Arbiter(wd, backends=()).arbitrate(raw, "t")
     if not comp.ok:
         return None, "%s at line %s" % (w["refusal"]["code"], w["refusal"]["line"]), None
@@ -194,11 +196,14 @@ def selftest():
     bad += not caught
     print("%s plant final-line-dropped caught" % ("PASS" if caught else "FAIL"))
     with tempfile.TemporaryDirectory() as wd:
-        good, huge, ref = (os.path.join(wd, n) for n in ("g.orl", "h.orl", "r.orl"))
-        for path, raw in ((good, src("Say 1.")), (huge, src("Say " + "9" * 5000 + ".")), (ref, src("Say x."))):
+        good, ref = (os.path.join(wd, n) for n in ("g.orl", "r.orl"))
+        for path, raw in ((good, src("Say 1.")), (ref, src("Say x."))):
             with open(path, "wb") as fh:
                 fh.write(raw)
-        codes = main([good, good]), main([ref, good]), main([huge, good])
+        codes = main([good, good]), main([ref, good])
+        PLANT = "compiler-raises"     # no text is known to do it since a numeral of 5,000 digits is read
+        codes += (main([good, good]),)
+        PLANT = None
     ok = codes == (0, 1, 3)
     bad += not ok
     print("%s exits: compared 0, refused 1, raised 3: %s" % ("PASS" if ok else "FAIL", codes))

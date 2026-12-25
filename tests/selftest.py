@@ -27,6 +27,8 @@ from orlog import numeric_ref as N  # noqa: E402
 from orlog import seal as SEAL  # noqa: E402
 from orlog import sema as SEMA  # noqa: E402
 from orlog import slice as SLICE  # noqa: E402
+from orlog import front as FRONT  # noqa: E402
+from orlog import syntax as SYNTAX  # noqa: E402
 from orlog import arbiter as ARB  # noqa: E402
 from orlog.arbiter import Arbiter, C_FLAGS, C_LIBS, witness_artifact, parse_receipt, receipt_core  # noqa: E402
 from orlog.front import compile_bytes  # noqa: E402
@@ -63,6 +65,87 @@ def prog(*lines):
 
 
 # ------------------------------------------------------------------ the door
+# (name, the file's bytes, what must be said: a door event's rule, line and column, or a part of the refusal's text; a
+# list is all that may be said)
+PLACES = [
+    ("a byte that is not UTF-8, behind a byte-order mark", b"\xef\xbb\xbfNote: ab\xff\n", ("BYTES-NOT-UTF8", 0, 12)),
+    ("a bidi control behind a decomposed letter", "Note: cafe\u0301 \u202e.\n".encode("utf-8"),
+     ("BIDI-CONTROL", 1, 13)),
+    ("a trailing blank behind a sign that is read as two characters", "§1 Say 1 ≤ 2. \n".encode("utf-8"),
+     ("R-TRAILING-SPACE", 1, 14)),
+    ("a missing final line end behind blank lines", b"\n\n\xc2\xa71 Say 1.", ("R-FINAL-NEWLINE", 3, 0)),
+    ("the first line that ends at a lone CR", b"Title: Pay\nNote: old rate\r\xc2\xa71 Say 1.\r\xc2\xa72 Say 2.\n",
+     ("R-CR", 2, 15)),
+    ("a blank in front of a refused sign", "§1 Say 1. \u200b\n".encode("utf-8"), [("INVISIBLE-CHAR", 1, 11)]),
+    ("a last line of one blank", b"\xc2\xa71 Say 1.\n ", [("R-TRAILING-SPACE", 2, 1), ("R-TRAILING-BLANK", 0, 0)]),
+    ("an undeclared name behind blank lines", b"\n\n\xc2\xa71 Say 1.\n\xc2\xa72 Say x.\n", "line 4 of the file"),
+]
+PLACE_PLANTS = [
+    ("door-byte-behind-the-mark", "src/orlog/canon.py", [("off = len(raw) - len(data)", "off = 0")]),
+    ("door-composes-before-it-looks", "src/orlog/canon.py", [(
+        "    for kind, seg, start in segs:\n        first = len(res)\n",
+        "    for kind, seg, start in segs:\n        first = len(res)\n"
+        "        seg = unicodedata.normalize(\"NFC\", seg) if kind == \"free\" else seg\n")]),
+    ("door-counts-in-the-repaired-line", "src/orlog/canon.py", [("len(line.rstrip(BLANKS)) + 1", "len(t) + 1")]),
+    ("door-hides-where-a-lone-CR-is", "src/orlog/canon.py", [('"R-CR", cr_at[0], cr_at[1],', '"R-CR", 0, 0,')]),
+    ("door-names-the-last-lone-CR", "src/orlog/canon.py", [("cr_at = cr_at or (", "cr_at = (")]),
+    ("door-trims-what-a-refused-sign-follows", "src/orlog/canon.py", [
+        ("    if t != s and c.refused == refused_before:", "    if t != s:")]),
+    ("door-adds-a-line-end-that-is-there", "src/orlog/canon.py", [(" and out_lines and not trail:",
+                                                                   " and out_lines:")]),
+    ("door-forgets-the-blank-lines", "src/orlog/canon.py", [("    c.lead = lead\n", "")]),
+    ("refusal-counts-from-the-first-clause", "src/orlog/front.py", [("if self.canon.lead:", "if False:")]),
+]
+
+
+def misplaced(raw, want, front=None):
+    """None when the text's door events or its refusal say `want`, else what they say."""
+    comp = (front or FRONT).compile_bytes(raw)
+    if isinstance(want, str):
+        return None if comp.error is not None and want in comp.error.msg else str(comp.error)
+    got = [(e["rule"], e["line"], e["col"]) for e in comp.canon.events]
+    return None if got == want or want in got else str(got)
+
+
+NESTED = "§1 Say “Use “followed by” to join”.\n§2 Say “The word “is” is short”.\n".encode("utf-8")
+
+
+# Unicode's Default_Ignorable_Code_Point (they show nothing of their own), then every blank but U+0020
+UNSEEN = ("00AD 034F 061C 115F-1160 17B4-17B5 180B-180F 200B-200F 202A-202E 2060-206F 3164 FE00-FE0F FEFF FFA0 "
+          "FFF0-FFF8 1BCA0-1BCA3 1D173-1D17A E0000-E0FFF 00A0 1680 2000-200A 202F 205F 2800 3000")
+UNSEEN_SAID = {"BIDI-CONTROL": 12, "INVISIBLE-CHAR": 128, "JOINER-IN-LITERAL": 2, "INVISIBLE-IN-LITERAL": 4032,
+               "SPACE-IN-LITERAL": 17, "LITERAL-NOT-NFC": 2}       # U+2000 and U+2001, which NFC writes otherwise
+
+
+def unseen_said(door):
+    """{a rule: how many of UNSEEN the door says it of inside a text}, and the neighbours it says it is unseen of."""
+    ranges = [[int(x, 16) for x in r.split("-")] for r in UNSEEN.split(" ")]
+    every = {cp for r in ranges for cp in range(r[0], r[-1] + 1)}
+    said = {}
+    for cp in sorted(every | {cp for r in ranges for cp in (r[0] - 1, r[-1] + 1)}):
+        for e in door.canonicalize(("§1 Say \"a%sb\".\n" % chr(cp)).encode("utf-8")).events:
+            if cp in every or e["rule"].endswith("-IN-LITERAL"):
+                said[e["rule"]] = said.get(e["rule"], 0) + 1
+    return said
+
+
+def refusal_reads(mod, n):
+    """How often the door goes through its whole list of events for a text of n lines, each with two repairs."""
+    class Watched(mod.Canon):
+        reads = 0
+
+        @property
+        def refusals(self):
+            Watched.reads += 1
+            return super().refusals
+    saved, mod.Canon = mod.Canon, Watched
+    try:
+        mod.canonicalize("".join("§%d Say “a”.\n" % k for k in range(1, n + 1)).encode("utf-8"))
+    finally:
+        mod.Canon = saved
+    return Watched.reads
+
+
 def door_rows():
     cases = [
         ("clean", b"\xc2\xa71 Let n be 27.\n", [], None),
@@ -74,6 +157,13 @@ def door_rows():
         ("Cyrillic letter in code refused", b"\xc2\xa71 Let \xd0\xb0 be 1.\n", ["NON-ASCII-CODE"], None),
         ("joiner inside a literal noted, kept", b"\xc2\xa71 Say \"a\xe2\x80\x8db\".\n", ["JOINER-IN-LITERAL"], None),
         ("non-NFC literal noted, kept byte for byte", b"\xc2\xa71 Say \"e\xcc\x81\".\n", ["LITERAL-NOT-NFC"], None),
+        ("a no-break blank inside a literal noted, kept", "§1 Say \"a\u00a0b\".\n".encode("utf-8"),
+         ["SPACE-IN-LITERAL"], "§1 Say \"a\u00a0b\".\n"),
+        ("a variation selector, a grapheme joiner and a hidden letter inside a literal noted, kept",
+         "§1 Say \"\u2714\ufe0f a\u034fb\U000e0131\".\n".encode("utf-8"), ["INVISIBLE-IN-LITERAL"] * 3,
+         "§1 Say \"\u2714\ufe0f a\u034fb\U000e0131\".\n"),
+        ("letters, signs and an emoji inside a literal kept without a note", "§1 Say \"é € 法 😀\".\n".encode("utf-8"),
+         [], "§1 Say \"é € 法 😀\".\n"),
         ("non-NFC free text repaired to NFC", b"Note: cafe\xcc\x81\n\xc2\xa71 Say 1.\n", ["R-NFC"], None),
         ("times and minus signs repaired", b"\xc2\xa71 Let n be 3 \xc3\x97 \xe2\x88\x921.\n", ["R-TIMES", "R-MINUS"],
          None),
@@ -117,6 +207,64 @@ def door_rows():
         CANON.QUOTE_BOUNDARY_CHECK = True
     plant("door-moves-literal-boundary", caught, "under the plant the door accepts it and the program prints a\"b, "
           "so the QUOTE-BOUNDARY row fails")
+    # a place that the door or a refusal names is a place of the file, where a person looks for it
+    lost = {n: why for n, why in ((n, misplaced(raw, want)) for n, raw, want in PLACES) if why}
+    row(not lost, "door: a refusal and a repair name the file's own line, column and byte: behind a byte-order mark, "
+        "blank lines at the top, decomposed letters and signs that the door rewrites (%d texts)" % len(PLACES),
+        "; ".join("%s: %s" % x for x in lost.items()))
+    for name, rel, edits in PLACE_PLANTS:
+        mod = planted(rel, edits)
+        saved = FRONT.canonicalize
+        FRONT.canonicalize = mod.canonicalize if rel.endswith("canon.py") else saved
+        try:
+            lost = [n for n, raw, want in PLACES if misplaced(raw, want, mod if rel.endswith("front.py") else FRONT)]
+        finally:
+            FRONT.canonicalize = saved
+        plant(name, bool(lost), "under the plant the row fails on: %s" % ", ".join(lost))
+    # its work grows with the text, not with its square
+    n, reads = 400, refusal_reads(CANON, 400)
+    row(reads <= 1, "door: over %d lines that each need repairs it goes through its list of events at most once, not at "
+        "every line" % n, "%d times" % reads)
+    mod = planted("src/orlog/canon.py", [("    refused_before = c.refused\n", "    refused_before = len(c.refusals)\n")])
+    plant("door-rereads-its-events", refusal_reads(mod, n) > 1, "under the plant it goes through the list %d times, so "
+          "the row fails" % refusal_reads(mod, n))
+    # a quotation inside curly quotes ends the text and its words become code (SPEC §12): the door says so, once each
+    n = [(e["cls"], e["line"], e["col"], re.search("opened at column ([0-9]+)", e["reason"]).group(1))
+         for e in CANON.canonicalize(NESTED).events if e["rule"] == "LEFT-QUOTE-CLOSES"]
+    runs = compile_bytes(NESTED)
+    out = bytes(Interp(runs.prog, runs.an, runs.law_seal, runs.text_seal).run().out)
+    plain = CANON.canonicalize("§1 Say “a” followed by “b”.\n§2 Say \"the word “is” is\".\n".encode("utf-8")).events
+    ok = (n == [("NOTE", 1, 13, "8"), ("NOTE", 2, 18, "8")] and out == b"Use  to join\nfalse\n"
+          and all(e["rule"] == "R-QUOTE-DELIM" for e in plain))
+    row(ok, "door: where a left quotation mark closes a text that a left quotation mark opened (a quotation inside "
+        "curly quotes, whose words are then read as code), a note says so; for curly quotes side by side and for a "
+        "quotation inside straight quotes there is none", "" if ok else "%s %r %s" % (n, out, plain))
+    mod = planted("src/orlog/canon.py", [("    _left_quote_closes(c, ln, segs)\n", "")])
+    n = [e["rule"] for e in mod.canonicalize(NESTED).events]
+    plant("door-silent-on-a-nested-quotation", "LEFT-QUOTE-CLOSES" not in n, "under the plant the door says only %s of "
+          "two laws that print other words than they show, so the row fails" % ", ".join(sorted(set(n))))
+    mod = planted("src/orlog/canon.py", [("elif cp in SPACES or cp == 0x2800:", "elif False:"),
+                                         ("elif cp in IGNORABLE:", "elif False:")])
+    said = [mod.canonicalize(raw).events for name, raw, rules, _ in cases if rules and "IN-LITERAL" in rules[0]
+            and "JOINER" not in rules[0]]
+    plant("door-silent-on-unseen-text", len(said) == 2 and not any(said), "under the plant the door says nothing of a "
+          "no-break blank, a variation selector, a grapheme joiner and a hidden letter in a text, so two rows fail")
+    said = unseen_said(CANON)
+    row(said == UNSEEN_SAID, "door: inside a text each of the 4,174 characters that Unicode has shown as nothing is "
+        "refused or noted, and each of the 17 blanks beside U+0020; none of their neighbours is", str(said))
+    for name, old, new in (("door-knows-three-unseen-characters", "elif cp in IGNORABLE:",
+                            "elif cp in (0x34F, 0xFE0F, 0xE0131):"),
+                           ("door-knows-one-blank", "elif cp in SPACES or cp == 0x2800:", "elif cp == 0xA0:")):
+        said = unseen_said(planted("src/orlog/canon.py", [(old, new)]))
+        plant(name, said != UNSEEN_SAID, "under the plant it says %s" % said)
+    # a refusal says only what is so: an Arabic number sign can be seen, and the second line has no typographic quote
+    said = [compile_bytes(t.encode("utf-8")).error for t in
+            ("§1 Say \"\u0600\".\n", "Note: \u0600\n", "\tNote: he said \"hi\".\n§1 Say 1.\n")]
+    ok = ([e.code for e in said] == ["INVISIBLE-CHAR", "INVISIBLE-CHAR", "QUOTE-BOUNDARY"]
+          and not any(w in e.msg for e, w in zip(said, ("unseen", "is invisible", "typographic quote here"))))
+    row(ok, "door: a refused format character is not said to be invisible when it can be seen, and a line whose repaired "
+        "tab moved a literal's boundary is not said to have a typographic quote", "" if ok else "; ".join(
+            e.msg for e in said))
     # the plant: a door that forgets bidi controls
     saved = CANON.BIDI
     CANON.BIDI = set()
@@ -196,6 +344,348 @@ def seal_rows():
         "seal: adding a note changes the text-seal and keeps the law-seal (the seal still verifies)")
 
 
+# ------------------------------------------------------------------ the grammar's phrases
+# One line for each way SPEC §4 has of writing a value, worked by hand from §4 to §8. A phrase read wrongly in the front
+# end is read wrongly by every execution alike (independence_rows says why), so only a text that uses the phrase can
+# show it: with the misreadings below planted, all but the first at once, every row here, COMPAT-0 and the probes held.
+PHRASES = {
+    "fixed": (["§1 Decimals are fixed."], [
+        ("0.5 plus 0.25", "0.75"), ("0.1", "0.1000000000931322574615478515625"), ("7 minus 9", "-2"),
+        ("3 times 4", "12"), ("6 divided by 3", "2"), ("7 modulo 3", "1"), ("-7 modulo 3", "2"),
+        ("the sum of 2 and 3", "5"), ("the product of 2 and 3", "6"), ("the quotient of -7 by 3", "-3"),
+        ("the remainder of -7 by 3", "2"), ("the larger of 2 and 3", "3"), ("the smaller of 2 and 3", "2"),
+        ("the negation of 2", "-2"), ("the absolute value of -2", "2"), ("the square root of 17", "4"),
+        ("the integer part of 2.75", "2"), ("the integer part of (-2.75)", "-2"), ("4.0 as an integer", "4"),
+        ("3 as a fixed", "3.0"), ("2.5 as a float", "2.5"), ("2.75 rounded to an integer", "3"),
+        ("2.5 rounded to an integer", "2"), ("3 rounded to a fixed", "3.0"), ("0.5 rounded to a float", "0.5"),
+        ("1 is 1", "true"), ("1 is not 1", "false"), ("1 equals 2", "false"), ("1 is equal to 1", "true"),
+        ("1 is not equal to 1", "false"), ("1 is less than 1", "false"), ("1 is not less than 1", "true"),
+        ("1 is greater than 1", "false"), ("1 is not greater than 1", "true"), ("1 is at least 1", "true"),
+        ("1 is not at least 1", "false"), ("1 is at most 1", "true"), ("1 is not at most 1", "false"),
+        ("3 is even", "false"), ("3 is not even", "true"), ("3 is odd", "true"), ("3 is not odd", "false"),
+        ("0 is zero", "true"), ("0 is not zero", "false"), ("1 is positive", "true"), ("1 is not positive", "false"),
+        ("-1 is negative", "true"), ("-1 is not negative", "false"), ("not true", "false"),
+        ("it is not the case that true", "false"), ("true and false", "false"), ("true or false", "true"),
+        ("1 followed by 2", "12"), ("the list 1, 2 and 3", "[1, 2, 3]"), ("a list of 2 copies of 5", "[5, 5]")]),
+    "floats": (["§1 Decimals are floats.", "§2 Let nan be 0.0 divided by 0.0."], [
+        ("0.1", "0.1000000000000000055511151231257827021181583404541015625"),
+        ("the binary exponent of 10.0", "3"), ("1.5 scaled by 2 to the power 3", "12.0"),
+        ("0.1 rounded to a fixed", "0.1000000000931322574615478515625"),
+        ("9007199254740993 rounded to a float", "9007199254740992.0"), ("nan is nan", "false"),
+        ("nan is not nan", "true"), ("nan is less than 1.0", "false"), ("nan is not less than 1.0", "true"),
+        ("nan is greater than 1.0", "false"), ("nan is not greater than 1.0", "true"),
+        ("nan is at least 1.0", "false"), ("nan is not at least 1.0", "true"), ("nan is at most 1.0", "false"),
+        ("nan is not at most 1.0", "true")]),
+}
+# 'as' refuses what 'rounded to' rounds (§8)
+PHRASES_REFUSED = ("0.1 as a fixed", "9007199254740993 as a float")
+MISREADINGS = [     # (the phrase, its reading in syntax.py, a wrong one)
+    ("is not less than, of a NaN", 'if neg and opn in ("<", ">", "<=", ">="):', 'if neg and opn in ("<", ">", "<="):'),
+    ("is not greater than", 'opn = "<=" if neg else ">"', 'opn, neg = ">", False'),
+    ("is not at least", 'opn = "<" if neg else ">="', 'opn, neg = ">=", False'),
+    ("is not at most", 'opn = ">" if neg else "<="', 'opn, neg = "<=", False'),
+    ("is not odd, zero, positive or negative", 'return self.mk(Un("not", e)) if neg else e',
+     'return self.mk(Un("not", e)) if neg and tok.low == "even" else e'),
+    ("it is not the case that", 'return self.mk(Un("not", self.not_expr()))',
+     'return self.not_expr() if self.t[self.i - 1].low == "that" else self.mk(Un("not", self.not_expr()))'),
+    ("modulo", 'Bin("rem", a, self.unary())', 'Bin("quot", a, self.unary())'),
+    ("the integer part of", 'self.mk(Un("trunc", self.unary()))', 'self.mk(Conv("rounded", "int", self.unary()))'),
+    ("as a fixed", 'Conv("as", "fix", a)', 'Conv("rounded", "fix", a)'),
+    ("as a float", 'Conv("as", "float", a)', 'Conv("rounded", "float", a)'),
+    ("rounded to an integer", 'Conv("rounded", "int", a)', 'Un("trunc", a)'),
+    ("rounded to a fixed", 'Conv("rounded", "fix", a)', 'Conv("as", "fix", a)'),
+    ("rounded to a float", 'Conv("rounded", "float", a)', 'Conv("as", "float", a)'),
+    ("Decimals are fixed", 'Decimals("fixed")', 'Decimals("floats")'),
+]
+
+
+def misreading(old, new):
+    """parse_program of a copy of the parser made in memory with one exact edit; it builds the front end's own nodes."""
+    mod = planted("src/orlog/syntax.py", [(old, new)])
+    for k, v in vars(SYNTAX).items():
+        if isinstance(v, type) and k != "StmtParser":
+            setattr(mod, k, v)
+    return mod.parse_program
+
+
+def phrase_rows(arb):
+    laws = {m: prog(*top, *["§%d Say %s." % (k, e) for k, (e, _) in enumerate(table, len(top) + 1)])
+            for m, (top, table) in PHRASES.items()}
+
+    def said_of(raw):
+        comp = compile_bytes(raw)
+        if not comp.ok:
+            return comp.error.code, []
+        ref = Interp(comp.prog, comp.an, comp.law_seal, comp.text_seal).run()
+        return ref.status, bytes(ref.out).decode("utf-8").splitlines()
+
+    def misread():
+        """[(phrase, what it gave, what it must give)], on the reference."""
+        out = []
+        for m, (_, table) in PHRASES.items():
+            status, said = said_of(laws[m])
+            out += [(e, g, v) for (e, v), g in zip(table, said + [status] * len(table)) if g != v]
+        for e in PHRASES_REFUSED:
+            status, said = said_of(prog("§1 Decimals are floats.", "§2 Say %s." % e))
+            out += [] if status.startswith("REFUSED INEXACT-CONVERSION") else [(e, (said or [status])[0], "a refusal")]
+        return out
+    n, bad = sum(len(table) for _, table in PHRASES.values()) + len(PHRASES_REFUSED), misread()
+    for m in laws:
+        comp, w, ref = arb.arbitrate(laws[m], "phrases-" + m)
+        if not comp.ok or len(w["agreeing"]) != len(arb.backends):
+            bad.append((m, str(w.get("refusal") or w.get("mismatch_notes"))[:300], "agreement"))
+    row(not bad, "front end: %d phrases, one for each way SPEC §4 has of writing a value but `this law's seal`, give "
+        "what they were worked to by hand, on the reference and [%s]" % (n, ",".join(arb.backends)),
+        "; ".join("%s: %s, not %s" % b for b in bad[:6]))
+    parse = FRONT.parse_program
+    for phrase, old, new in MISREADINGS:
+        FRONT.parse_program = misreading(old, new)
+        try:
+            bad = misread()
+        finally:
+            FRONT.parse_program = parse
+        plant("misread-" + re.sub("[^a-z]+", "-", phrase.lower()), bool(bad), "under the plant %s, so the row fails" % (
+            "; ".join("'%s' gives %s, not %s" % b for b in bad[:2])))
+
+    # the one phrase whose value is another in each law: the seal's words, worked here from the digest's digits by §9's
+    # table and not by seal.py
+    law, cons, vows = prog("§1 Say this law's seal."), "bdfghjklmnprstvz", "aiou"
+    comp, w, ref = arb.arbitrate(law, "phrases-seal")
+    parts = [int(comp.law_seal[k:k + 4], 16) for k in range(0, 16, 4)] if comp.ok else []
+    words = "-".join(cons[v // 4096] + vows[v // 1024 % 4] + cons[v // 64 % 16] + vows[v // 16 % 4] + cons[v % 16]
+                     for v in parts)
+    said = said_of(law)
+    ok = said == ("COMPLETED", [words]) and len(w["agreeing"]) == len(arb.backends)
+    row(ok, "front end: `this law's seal` gives the seal's four words, worked apart from its digest, on the reference "
+        "and [%s]" % ",".join(arb.backends), "" if ok else "%s, not %s; agree %s" % (said, words, w.get("agreeing")))
+    FRONT.parse_program = misreading("return self.mk(Seal())", 'return self.mk(Str(""))')
+    try:
+        said = said_of(law)
+    finally:
+        FRONT.parse_program = parse
+    plant("misread-this-law-s-seal", said != ("COMPLETED", [words]), "under the plant it gives %s" % (said,))
+
+
+def reading_note_rows():
+    """What a person writes as one number and the grammar reads as several says so (orl.py check prints it)."""
+    law = prog("§1 Let pay be the list 1,000, 2,500 and 3.", "§2 Say pay.", "§3 If the length of pay is 3, say 1.",
+               "§4 Otherwise, say 2026-12-24.", "§5 Say \"1,000 on 2026-12-24\".",
+               "§6 Say the list 1, 200 and 2026 - 12.", "§7 Say the list 1,000.50, 1,000,007.25, 80.00.",
+               "§8 Say 24-12-2026.")
+    want = [("1", "1,000", "1, 0"), ("1", "2,500", "2, 500"), ("4", "2026-12-24", "2026 minus 12 minus 24"),
+            ("7", "1,000.50", "1, 0.50"), ("7", "1,000,007.25", "1, 0, 7.25"),
+            ("8", "24-12-2026", "24 minus 12 minus 2026")]
+
+    def noted():
+        comp = compile_bytes(law)
+        out = bytes(Interp(comp.prog, comp.an, comp.law_seal, comp.text_seal).run().out)
+        return [(n["clause"], n["literal"], n["stored"]) for n in comp.an.notes
+                if n["note"] == "NUMERAL-READ-APART"], out
+    got, out = noted()
+    ok = got == want and out == (b"[1, 0, 2, 500, 3]\n1990\n1,000 on 2026-12-24\n[1, 200, 2014]\n"
+                                 b"[1.0, 0.5, 1.0, 0.0, 7.25, 80.0]\n-2014\n")
+    row(ok, "front end: 1,000 in a list (two items), 1,000.50, 2026-12-24 (1990, a subtraction) and 24-12-2026 are "
+        "noted whole and where they stand, in an Otherwise clause too, with what is stored; the same in a text, and "
+        "numbers written apart, are not", "" if ok else "%s %r" % (got, out))
+    kept = SEMA.READ_APART
+    for name, pattern, left in (("sema-silent-on-1,000", "(?!)", 0),
+                                ("sema-silent-on-cents-and-the-year-last", kept.pattern.replace(
+                                    r"(?:\.[0-9]+)?", "").replace("|[0-9]{2}-[0-9]{2}-[0-9]{4}", ""), 4)):
+        SEMA.READ_APART = re.compile(pattern)
+        try:
+            got, _ = noted()
+        finally:
+            SEMA.READ_APART = kept
+        plant(name, got != want and len(got) == left, "under the plant the notes are %s, so the row fails" % got)
+
+
+def heard_rows(workdir, backends):
+    """A law that is not what its text looks like says so where it is run, not only to a person who asks orl.py check."""
+    texts = [("no-clause", "Title: Collatz. §1 Let n be 27. §2 Say n.\n".encode("utf-8"), ["NO-CLAUSE"]),
+             ("nested", NESTED, ["LEFT-QUOTE-CLOSES at line 1, column 13", "LEFT-QUOTE-CLOSES at line 2, column 18"]),
+             ("thousand", prog("§1 Say the list 1,000 and 0.1."), ["NUMERAL-READ-APART at §1: 1,000"]),
+             ("plain", prog("Note: caf\u200de", "§1 Say 0.1."), [])]
+    wd = os.path.join(workdir, "heard")
+    os.makedirs(wd, exist_ok=True)
+
+    def wrong(orl=None):
+        out = []
+        for name, raw, want in texts:
+            path = os.path.join(wd, name + ".orl")
+            with open(path, "wb") as fh:
+                fh.write(raw)
+            for cmd in ("run", "court"):
+                code, said = orl_cli(cmd, path, "--backends", backends[0], "--workdir", wd, orl=orl)
+                lines = said.splitlines()
+                got = [k for k, l in enumerate(lines) if l.startswith("    NOTE ")]
+                if code != 0 or got != list(range(1, 1 + len(want))) or not all(
+                        lines[k].startswith("    NOTE " + x) for k, x in zip(got, want)):
+                    out.append("%s %s: exit %s, %s" % (cmd, name, code, [l[:60] for l in lines[:4]]))
+        return out
+    bad = wrong()
+    row(not bad, "orl.py run and court say, right after the run's own line, that a text has no clause, that a quotation "
+        "inside curly quotes ended a text, and that 1,000 was read as two items; of a joiner in a Note and of a rounded "
+        "decimal they say nothing (check does)", "; ".join(bad))
+    silent = planted("orl.py", [("    for s in said[:10]:\n", "    for s in ():\n")])
+    bad = wrong(silent)
+    plant("run-silent-on-what-check-notes", len(bad) == 6, "under the plant %d of 8 runs say nothing: %s" % (
+        len(bad), "; ".join(b[:70] for b in bad[:2])))
+
+
+# ------------------------------------------------------------------ rules that every other test would miss
+# Each rule below but the premises with a comma could be taken away from the front end, all twelve at once, and every
+# other row here, COMPAT-0, the probes and the differential run passed as before; one probe, n23-given-three, has such
+# premises. So each has a text of its own, worked by hand from the clause named: the code and line of its refusal, or
+# what it prints (a str), or what stands in its law (bytes: §9 leaves them to sema.py, and they are versioned).
+RULES = [
+    ("§5: a procedure's name is declared once, in any letter case", ("REDECLARED", 3),
+     ["§1 To ping, do the following.", "§1.1 Say 1.", "§2 To PING, do the following.", "§2.1 Say 2."]),
+    ("§5: a definition's type is not a list", ("TYPE", 1), ["§1 Define r as the list 1, 2 and 3."]),
+    ("§5: a Fix is not stored in a Float", ("TYPE", 2), ["§1 Let f be 1.5 as a float.", "§2 Set f to 2.5."]),
+    ("§5: a rule is used after all of its Defines, so in none of them", ("RULE-BEFORE-DEFINITION", 2),
+     ["§1 Define r as 1.", "§2 Notwithstanding §1, define r as r plus 1.", "§3 Say r."]),
+    ("§5: modulo takes Int only", ("TYPE", 1), ["§1 Say 7.5 modulo 2."]),
+    ("§5: '=' does not compare lists", ("TYPE", 2), ["§1 Let xs be the list 1 and 2.", "§2 Say xs equals xs."]),
+    ("§5: '=' does not compare a Bool with a Text", ("TYPE", 1), ["§1 Say true equals \"true\"."]),
+    ("§5: 'not' takes a Bool", ("TYPE", 1), ["§1 Say not 1."]),
+    ("§5: a list holds no Text", ("TYPE", 1), ["§1 Let xs be a list of 2 copies of \"a\"."]),
+    ("§13: the tree counts inside a list", ("EXPRESSION-DEPTH", 1),
+     ["§1 Let xs be the list 1 and %s." % " plus ".join(["1"] * 70)]),
+    ("§3: nothing follows 'do the following'", ("SYNTAX", 2),
+     ["§1 If false, say 1.", "§2 Otherwise, if true, do the following now.", "§2.1 Say 2."]),
+    ("§3: Otherwise, if C, then S", "2\n",
+     ["§1 Let x be 2.", "§2 If x equals 1, say 1.", "§3 Otherwise, if x equals 2, then say 2."]),
+    ("§3: premises with a comma alone between them", b"(given 1 2)",
+     ["§1 We claim that true.", "§2 We claim that true.", "§3 We claim that true, given §1, §2."]),
+    ("§9: a quotation mark and a backslash in a theorem's name", b'(theorem "a \\"b\\" c\\\\d")',
+     ["§1 We claim that true, by the theorem \"a \"\"b\"\" c\\d\"."]),
+]
+RULES_AWAY = [      # (the plant, its module, the rule in it, the same without the rule)
+    ("a-procedure-twice", "sema", "if s.name in self.procs:", "if False:"),
+    ("a-list-as-definition", "sema", "if is_list(t):\n                self.err(\"TYPE\", c, \"a definition's",
+     "if False:\n                self.err(\"TYPE\", c, \"a definition's"),
+    ("a-fix-in-a-float", "sema", 'if got == "int" and t in ("fix", "float"):', 'if t in ("fix", "float"):'),
+    ("a-rule-in-its-own-define", "sema", "if last >= at or e.name", "if last > at or e.name"),
+    ("modulo-of-a-fix", "sema", 'if ta != "int" or tb != "int":', "if False:"),
+    ("lists-compared", "sema", 'elif ta != tb or ta not in ("bool", "text"):',
+     'elif ta != tb and ta not in ("bool", "text"):'),
+    ("not-of-a-number", "sema", 'if e.op == "not":\n                if ta != "bool":',
+     'if e.op == "not":\n                if False:'),
+    ("copies-of-a-text", "sema", "if tv not in ELEMS:", "if False:"),
+    ("a-name-unescaped", "sema", "if ch in '\"\\\\':", "if False:"),
+    ("a-tree-under-a-list", "syntax", "elif isinstance(n, (list, tuple)):", "elif False:"),
+    ("a-word-after-the-block", "syntax",
+     'if self.at("do", "the", "following"):\n                    self.i += 3',
+     'if self.at("do", "the", "following"):\n                    self.i = len(self.t)'),
+    ("otherwise-if-then", "syntax", 'self.eat("@,")\n                if self.at("then"):',
+     'self.eat("@,")\n                if False:'),
+    ("premises-with-a-comma", "syntax",
+     'while self.op(",") and self.peek(1) is not None and self.peek(1).kind == "ref":\n'
+     "                    self.i += 1\n                    premises",
+     "while False:\n                    self.i += 1\n                    premises"),
+]
+
+
+def rule_rows():
+    def misjudged():
+        """[(the rule, what its text gave, what it must give)]; a text that must be refused is never run."""
+        out = []
+        for rule, want, lines in RULES:
+            comp = compile_bytes(prog(*lines))
+            if not comp.ok:
+                got = (comp.error.code, comp.error.line)
+            elif isinstance(want, tuple):
+                got = "accepted"
+            elif isinstance(want, bytes):
+                got = want if want in comp.law else comp.law
+            else:
+                got = bytes(Interp(comp.prog, comp.an, comp.law_seal, comp.text_seal).run().out).decode("utf-8")
+            out += [(rule, got, want)] if got != want else []
+        return out
+    bad = misjudged()
+    row(not bad, "front end: %d texts, one or two for each rule that every other test would miss, come out as they "
+        "were worked to by hand" % len(RULES), "; ".join("%s: %r, not %r" % b for b in bad[:6]))
+    saved = FRONT.parse_program, FRONT.Analysis, FRONT.law_bytes
+    for name, module, old, new in RULES_AWAY:
+        if module == "syntax":
+            FRONT.parse_program = misreading(old, new)
+        else:
+            mod = planted("src/orlog/sema.py", [(old, new)])
+            FRONT.Analysis, FRONT.law_bytes = mod.Analysis, mod.law_bytes
+        try:
+            bad = misjudged()
+        finally:
+            FRONT.parse_program, FRONT.Analysis, FRONT.law_bytes = saved
+        plant("rule-away-" + name, bool(bad), "under the plant %s, so the row fails" % (
+            "; ".join("(%s) gives %s, not %r" % (b[0], str(b[1])[:60], b[2]) for b in bad[:2])))
+
+
+# ------------------------------------------------------------------ the door, sign by sign
+# What the door says of each class of character in code, in free text and inside a text literal (SPEC §10 and §12; the
+# control characters are canon.py's own): the rule of its event, or "" where it keeps the character without a word. The
+# door is shared by all four executions and the twin has none: with nine of the ten faults below planted at once (≥ read
+# as >, control characters let through, ...) every other row here, COMPAT-0 and the door's fuzzer passed as before. With
+# the tenth, ≤ read as <, the plant door-counts-in-the-repaired-line survives: it needs two characters for that sign.
+SIGNS = [
+    ("\x07\x1b\x7f\x85", "CONTROL-CHAR", "CONTROL-CHAR", "CONTROL-CHAR"),
+    ("\u2028\u2029", "NON-ASCII-CODE", "CONTROL-CHAR", "CONTROL-CHAR"),
+    ("\u061c\u200f\u202e\u2066", "BIDI-CONTROL", "BIDI-CONTROL", "BIDI-CONTROL"),
+    ("\u00ad\u200b\u2060\ufeff", "INVISIBLE-CHAR", "INVISIBLE-CHAR", "INVISIBLE-CHAR"),
+    ("\u115f\u3164\uffa0\U000e0041", "NON-ASCII-CODE", "INVISIBLE-CHAR", "INVISIBLE-CHAR"),
+    ("\u200c\u200d", "INVISIBLE-CHAR", "JOINER-IN-FREE-TEXT", "JOINER-IN-LITERAL"),
+    ("\t", "R-SPACE", "R-SPACE", "CONTROL-CHAR"), ("\u00a0", "R-SPACE", "R-SPACE", "SPACE-IN-LITERAL"),
+    ("\u2013\u2014\u2015", "DASH-AMBIGUOUS", "", ""), ("\u2033\u0430", "NON-ASCII-CODE", "", ""),
+    ("\u2019", "R-APOSTROPHE", "", ""), ("\u2212", "R-MINUS", "", ""), ("\u2010\u2011", "R-HYPHEN", "", ""),
+    ("\u00d7", "R-TIMES", "", ""), ("\u00f7", "R-DIVIDE", "", ""), ("\u2264", "R-LEQ", "", ""),
+    ("\u2265", "R-GEQ", "", ""), ("\u2260", "R-NEQ", "", ""),
+]
+SIGN_VALUES = [("3 \u2264 3", "true"), ("3 \u2265 3", "true"), ("3 \u2260 3", "false"), ("6 \u00f7 2", "3"),
+               ("6 \u00d7 2", "12"), ("6 \u2212 2", "4"), ("6 \u2010 2", "4"), ("6 \u2011 2", "4")]
+DOOR_FAULTS = [     # (the plant, a line of canon.py, the same line wrong)
+    ("at-most-read-as-less", '0x2264: ("<=",', '0x2264: ("<",'),
+    ("at-least-read-as-greater", '0x2265: (">=",', '0x2265: (">",'),
+    ("is-not-read-as-is", '0x2260: ("!=",', '0x2260: ("=",'),
+    ("division-read-as-times", '0x00F7: ("/",', '0x00F7: ("*",'),
+    ("a-hyphen-read-as-plus", '0x2010: ("-",', '0x2010: ("+",'),
+    ("a-non-breaking-hyphen-read-as-plus", '0x2011: ("-",', '0x2011: ("+",'),
+    ("control-characters-let-through", 'if (cp < 0x20 and ch != "\\t") or cp == 0x7F or 0x80 <= cp <= 0x9F:',
+     "if False:"),
+    ("line-separators-in-free-text", '        if cat in ("Zl", "Zp"):', "        if False:"),
+    ("line-separators-in-a-text", '        elif cat in ("Zl", "Zp"):', "        elif False:"),
+    ("a-tab-in-a-text", '        if ch == "\\t":', "        if False:"),
+]
+
+
+def sign_rows():
+    def misread():
+        """[(the character and where it stands, what the door said, what it must say)]"""
+        out = []
+        for chars, *want in SIGNS:
+            for ch in chars:
+                for where, w in zip(("§1 Say 6 %s 2.", "Note: a%sb", '§1 Say "a%sb".'), want):
+                    got = [e["rule"] for e in FRONT.canonicalize((where % ch + "\n").encode("utf-8")).events]
+                    out += [("%s in '%s'" % (CANON._name(ch), where), got, w)] if got != ([w] if w else []) else []
+        for e, value in SIGN_VALUES:
+            comp = compile_bytes(prog("§1 Say %s." % e))
+            got = "refused %s" % comp.error.code if not comp.ok else bytes(Interp(
+                comp.prog, comp.an, comp.law_seal, comp.text_seal).run().out).decode("utf-8").rstrip("\n")
+            out += [(ascii(e), got, value)] if got != value else []
+        return out
+    bad = misread()
+    row(not bad, "door: %d characters, each in code, in a Note and inside a text, are repaired, noted, refused or kept "
+        "as SPEC §10 and §12 say, and %d operator signs give their values" % (
+            sum(len(s[0]) for s in SIGNS), len(SIGN_VALUES)), "; ".join("%s: %s, not %r" % b for b in bad[:6]))
+    saved = FRONT.canonicalize
+    for name, old, new in DOOR_FAULTS:
+        FRONT.canonicalize = planted("src/orlog/canon.py", [(old, new)]).canonicalize
+        try:
+            bad = misread()
+        finally:
+            FRONT.canonicalize = saved
+        plant("door-" + name, bool(bad), "under the plant %s, so the row fails" % (
+            "; ".join("%s gives %s, not %r" % b for b in bad[:2])))
+
+
 # ------------------------------------------------------------------ spellings
 def spelling_rows():
     seals = {p: compile_bytes(read(p)).law_seal for p in ("examples/spellings/words.orl",
@@ -213,6 +703,342 @@ def spelling_rows():
         read("examples/spellings/words.orl")).raw_seal,
         "spellings: a byte-mangled copy (BOM, CRLF, curly quotes, NBSP, U+00D7) is repaired to the same law-seal, "
         "each repair noted", ",".join(rules))
+
+
+# ------------------------------------------------------------------ how far a phrase reaches
+# SPEC §4 decides what a phrase or a conversion takes when an operator stands beside it, where a person may expect
+# another reading. The four executions share the front end (independence_rows), so only a sentence with such a neighbour
+# can show a wrong reach: with a phrase of one operand taking a whole sum, this self-test, COMPAT-0, both probe sets and
+# the differential run all held. Worked by hand from §4, §7 and §8; the reading not taken gives another value or a
+# refusal in every line.
+REACHES = {
+    "fixed": [
+        ("the absolute value of -7 plus 7", "14"), ("the absolute value of -7 minus 7", "0"),
+        ("the absolute value of -7 modulo 4", "3"), ("the negation of 7 plus 7", "0"),
+        ("the negation of 7 minus 7", "-14"), ("the negation of 7 modulo 2", "1"),
+        ("the square root of 9 plus 7", "10"), ("the square root of 9 minus 7", "-4"),
+        ("the square root of 9 times 7", "21"), ("the square root of 16 divided by 4", "1"),
+        ("the square root of 9 modulo 7", "3"), ("the integer part of 7.5 minus 12", "-5"),
+        ("the integer part of 7.5 times 7", "49"), ("the square root of 2.25 rounded to an integer", "1"),
+        ("the sum of 7 and 2 times 4", "15"), ("the sum of 7 and 4 divided by 2", "9"),
+        ("the sum of 7 and 2 modulo 4", "9"), ("the product of 7 and 2 plus 4", "42"),
+        ("the product of 7 and 2 minus 4", "-14"), ("the product of 7 and 2 modulo 4", "14"),
+        ("the quotient of 7 by 2 plus 4", "1"), ("the quotient of 7 by 2 minus 4", "-3"),
+        ("the quotient of 7 by 2 times 4", "0"), ("the quotient of 7 by 4 divided by 2", "3"),
+        ("the quotient of 7 by 2 modulo 3", "3"), ("the remainder of 7 by 2 plus 4", "1"),
+        ("the remainder of 7 by 2 minus 4", "1"), ("the remainder of 7 by 2 times 4", "7"),
+        ("the remainder of 7 by 4 divided by 2", "1"), ("the larger of 7 and 2 plus 4", "7"),
+        ("the larger of 7 and 2 minus 4", "7"), ("the larger of 7 and 2 times 4", "8"),
+        ("the larger of 7 and 4 divided by 2", "7"), ("the larger of 7 and 2 modulo 4", "7"),
+        ("the smaller of 7 and 2 plus 12", "7"), ("the smaller of 7 and 12 minus 2", "7"),
+        ("the smaller of 7 and 2 times 4", "7"), ("the smaller of 7 and 12 divided by 2", "6"),
+        ("the smaller of 7 and 12 modulo 2", "0"), ("the sum of 2.75 and 1.25 rounded to an integer", "3.75"),
+        ("the product of 2.75 and 1.25 rounded to an integer", "2.75"),
+        ("the larger of 2.75 and 1.25 rounded to an integer", "2.75"),
+        ("the smaller of 2.75 and 1.25 rounded to an integer", "1.0"),
+        ("0.5 plus 0.5 rounded to an integer", "0.5"), ("10 times 0.5 rounded to an integer", "0"),
+        ("7.0 minus 2 as a fixed divided by 2", "6.0"), ("it is not the case that true and false", "false"),
+        ("not true and false", "false"), ('"a" followed by "b" is "b"', "false")],
+    "floats": [
+        ("the binary exponent of 8.0 times 2", "6"), ("1.0 scaled by 2 to the power 2 plus 1.0", "5.0"),
+        ("the square root of 4.0 scaled by 2 to the power 2", "4.0"),
+        ("the larger of 4.0 and 3.0 scaled by 2 to the power 1", "6.0")],
+}
+WRONG_REACHES = [       # (what is read wrongly, its reading in syntax.py, the other one)
+    ("a phrase of two operands ends as soon as it can", "self.mk(Bin(opn, a, self.sum_expr()))",
+     "self.mk(Bin(opn, a, self.power_operand()))"),
+    ("the absolute value of takes a whole sum", 'self.mk(Un("abs", self.unary()))',
+     'self.mk(Un("abs", self.sum_expr()))'),
+    ("the square root of takes a whole sum", 'self.mk(Un("sqrt", self.unary()))',
+     'self.mk(Un("sqrt", self.sum_expr()))'),
+    ("the integer part of takes a whole sum", 'self.mk(Un("trunc", self.unary()))',
+     'self.mk(Un("trunc", self.sum_expr()))'),
+    ("the binary exponent of takes a whole sum", 'self.mk(Un("logb", self.unary()))',
+     'self.mk(Un("logb", self.sum_expr()))'),
+    ("a conversion takes the whole sum before it", "    def sum_expr(self):\n",
+     "    def sum_expr(self):\n        e = self.sum_inside()\n"
+     "        if not (isinstance(e, Bin) and e.op in '+-*/' and isinstance(e.b, Conv)):\n            return e\n"
+     "        b = e.b\n        e.b, b.a = b.a, e\n        return b\n\n    def sum_inside(self):\n"),
+    ("it is not the case that denies all that follows", 'return self.mk(Un("not", self.not_expr()))',
+     'return self.mk(Un("not", self.and_expr()))'),
+]
+
+
+def reaches_missed(parse=None):
+    """[(sentence, what it gave, what it must give)] on the reference, each sentence alone, by the parser given."""
+    saved, out = FRONT.parse_program, []
+    FRONT.parse_program = parse or saved
+    try:
+        for decimals, table in REACHES.items():
+            for say, value in table:
+                c = compile_bytes(prog("§1 Decimals are %s." % decimals, "§2 Say %s." % say))
+                ref = c.ok and Interp(c.prog, c.an, c.law_seal, c.text_seal).run()
+                got = c.error.code if not c.ok else ref.status if ref.status != "COMPLETED" else \
+                    bytes(ref.out).decode("utf-8").rstrip("\n")
+                if got != value:
+                    out.append((say, got, value))
+    finally:
+        FRONT.parse_program = saved
+    return out
+
+
+def reach_rows(arb):
+    missed = reaches_missed()
+    for decimals, table in REACHES.items():
+        w = arb.arbitrate(prog("§1 Decimals are %s." % decimals, *["§%d Say %s." % (k, say) for k, (say, _) in
+                                                                   enumerate(table, 2)]), "reach-" + decimals)[1]
+        if len(w["agreeing"]) != len(arb.backends):
+            missed.append((decimals, str(w.get("refusal") or w.get("mismatch_notes"))[:300], "agreement"))
+    row(not missed, "front end: %d sentences with a phrase or a conversion beside an operator give what SPEC §4 was "
+        "worked to by hand, on the reference and [%s]" % (sum(map(len, REACHES.values())), ",".join(arb.backends)),
+        "; ".join("%s: %s, not %s" % m for m in missed[:6]))
+    for what, old, new in WRONG_REACHES:
+        mod = planted("src/orlog/syntax.py", [(old, new)])
+        for k, v in vars(SYNTAX).items():               # the copy builds the front end's own nodes
+            if isinstance(v, type) and k != "StmtParser":
+                setattr(mod, k, v)
+        missed = reaches_missed(mod.parse_program)
+        plant("reach-" + what.replace(" ", "-"), bool(missed), "%d sentence(s) come out otherwise: %s" % (
+            len(missed), "; ".join("%s: %s, not %s" % m for m in missed[:2])))
+
+
+# What SPEC §4 leaves no doubt about, and what parentheses say already: no READ-AS note.
+PLAINLY_READ = [
+    "the product of 3 and (7 plus 1)", "(the absolute value of -3) minus 5", "the absolute value of (3 minus 5)",
+    "(2.5 plus 2.5) rounded to an integer", "2.5 rounded to an integer plus 2", "2.5 plus (2.5 rounded to an integer)",
+    "the sum of 1 times 2 and 3", "1 plus 2 times 3", "the larger of the square root of 9 and 2", "-2 plus 3",
+    '"v " followed by 2.5 rounded to an integer', '"a" is "b" followed by "c"', "not true and false",
+    "it is not the case that true", "not not true or false", "it is not the case that (true and false)",
+    "the absolute value of -3 is 3", "the absolute value of -2.5 rounded to an integer", "the list 1, 2 plus 3 and 4",
+    "a list of 1 plus 2 copies of 5", "1 as a float divided by 3 as a float", "1 as a fixed minus 2 rounded to a fixed"]
+READ_AS = [         # (a sentence, the same as the note reads it back)
+    ("the product of 3 and 7 plus 1", "the product of 3 and (7 plus 1)"),
+    ("the absolute value of 3 minus 5", "(the absolute value of 3) minus 5"),
+    ("the square root of 6.5 rounded to an integer", "the square root of (6.5 rounded to an integer)"),
+    ("2.5 plus 2.5 rounded to an integer", "2.5 plus (2.5 rounded to an integer)"),
+    ("1.5 plus 2 as a fixed divided by 2", "1.5 plus (2 as a fixed) divided by 2"),
+    ("2.5 rounded to an integer plus 2.5 rounded to an integer",
+     "2.5 rounded to an integer plus (2.5 rounded to an integer)"),
+    ("it is not the case that false and false", "(it is not the case that false) and false"),
+    ("not it is not the case that false or false", "not (it is not the case that false) or false"),
+    ('"a" followed by "b" is "b"', '("a" followed by "b") is "b"'),
+    ('"a" followed by "b" equals "b"', '("a" followed by "b") equals "b"'),
+    ('"a" followed by "b" != "b"', '("a" followed by "b") != "b"'),
+    ("0.5 plus -0.5 rounded to an integer", "0.5 plus (-0.5 rounded to an integer)"),
+    ("0.5 plus the absolute value of 0.5 rounded to an integer",
+     "0.5 plus (the absolute value of 0.5 rounded to an integer)"),
+    ("the square root of the negation of -6.5 rounded to an integer",
+     "the square root of (the negation of -6.5 rounded to an integer)"),
+    ('"[true]" is "" followed by the list true and it is not the case that false and true',
+     '"[true]" is "" followed by (the list true) and (it is not the case that false) and true')]
+
+
+def reading_missed():
+    """What the READ-AS note gets wrong: a sentence of REACHES unsaid, one read back with another law or another
+    doubt, one with no doubt noted."""
+    def notes(say, decimals="fixed"):
+        c = compile_bytes(prog("§1 Decimals are %s." % decimals, "§2 Say %s." % say))
+        return c.law_seal, [n["stored"] for n in c.an.notes if n["note"] == "READ-AS"]
+    out = ["%s: noted %s" % (say, notes(say)[1]) for say in PLAINLY_READ if notes(say)[1]]
+    for say, back in READ_AS:
+        law, got = notes(say)
+        if got != ["Say %s." % back] or notes(back) != (law, []):
+            out.append("%s: read back %s" % (say, got))
+    for decimals, table in REACHES.items():
+        for say, _ in table:
+            if say in PLAINLY_READ:
+                continue
+            law, back = notes(say, decimals)
+            if len(back) != 1 or notes(back[0][4:-1], decimals) != (law, []):
+                out.append("%s: read back %s" % (say, back))
+    return out
+
+
+def reading_rows():
+    """SPEC §4 decides how far a phrase or a conversion reaches; the note tells its author where another may be meant."""
+    missed = reading_missed()
+    row(not missed, "front end: a sentence whose phrase or conversion a reader may take otherwise is read back with "
+        "parentheses, by which it keeps its law and loses its doubt; %d sentences without a doubt draw no note" %
+        len(PLAINLY_READ), "; ".join(missed)[:600])
+    long = "§1 Let xs be the list %sthe absolute value of 3 minus 5%s." % ("1, " * 300, ", 1" * 300)
+    n = compile_bytes(prog(long)).an.notes
+    row([x["note"] for x in n] == ["READ-AS"] and len(n[0]["stored"]) < 300 and
+        "(the absolute value of 3) minus 5" in n[0]["stored"], "front end: in a clause of 2,000 characters the note "
+        "shows the place, not the clause", str(n)[:300])
+    kept = SYNTAX.StmtParser.arithmetic_follows
+    SYNTAX.StmtParser.arithmetic_follows = lambda self: False
+    try:
+        missed = reading_missed()
+    finally:
+        SYNTAX.StmtParser.arithmetic_follows = kept
+    plant("a-reading-not-said", bool(missed), "with the parser blind to an operator after a phrase of one operand, %d "
+          "readings go unsaid: %s" % (len(missed), "; ".join(missed)[:160]))
+    for name, old, new in (("a-doubt-lost-in-an-absolute-value", 'e.open = "conversion"', "pass"),
+                           ("a-minus-that-ends-the-doubt", "a.open = a.a.open", "pass"),
+                           ("a-list-that-reads-on-in-the-note", "self.taken.append(self.listed)", "pass"),
+                           ("a-doubt-where-there-is-none", 'getattr(b, "target", None) != "int"', '""'),
+                           ("no-doubt-of-two-integers", 'getattr(b, "target", None) != "int"',
+                            'getattr(b, "target", None)')):
+        saved, FRONT.parse_program = FRONT.parse_program, misreading(old, new)
+        try:
+            missed = reading_missed()
+        finally:
+            FRONT.parse_program = saved
+        plant(name, bool(missed), "; ".join(missed)[:240])
+
+
+def escape_rows():
+    """A text has no escapes (SPEC §2), and a person used to another language writes one: said, never changed."""
+    def noted(text):
+        c = compile_bytes(prog('§1 Say "%s".' % text))
+        out = bytes(Interp(c.prog, c.an, c.law_seal, c.text_seal).run().out).decode("utf-8")
+        return out == text + "\n" and [n["literal"] for n in c.an.notes if n["note"] == "NO-ESCAPE"]
+    got = [noted(t) for t in ("one\\ntwo", "a\\tb", "a\\tb\\n", "a/nb", "back\\slash")]
+    row(got == [["\\n"], ["\\t"], ["\\n", "\\t"], [], []], "front end: \\n and \\t in a text are printed as they are "
+        "written, and a note says so; a slash and another backslash draw none", str(got))
+    mod = planted("src/orlog/syntax.py", [("                if esc in tok.text:\n", "                if False:\n")])
+    plant("an-escape-not-said", not mod.parse_program('§1 Say "one\\ntwo".\n').notes, "with the parser blind to \\n no "
+          "note is made, so the row fails")
+
+
+# Slips of two newcomers who knew other languages: the text, the refusal's code, what its message has to say, and the
+# same written as the message has it. "expected ',' but read '<= 10'" had told them what the parser wanted, not that. A
+# range stands in parentheses there: put as it is after a 'not' or beside an 'and' or an 'or', it is right.
+SLIPS = [
+    (["§1 Let n be 5.", "§2 If 1 <= n <= 10, say n."], "SYNTAX",
+     "a comparison has two sides, and '<= 10' begins a third: (1 <= x and x <= 10)",
+     ["§1 Let n be 5.", "§2 If (1 <= n and n <= 10), say n."]),
+    (["§1 Let n be 50.", "§2 If not 1 <= n <= 10, say 5."], "SYNTAX", "begins a third: (1 <= x and x <= 10)",
+     ["§1 Let n be 50.", "§2 If not (1 <= n and n <= 10), say 5."]),
+    (["§1 Let n be 5.", "§2 If n is at least 1 and at most 10, say n."], "SYNTAX",
+     "each side of 'and' is a whole condition, (x is at least 1 and x is at most 10)",
+     ["§1 Let n be 5.", "§2 If (n is at least 1 and n is at most 10), say n."]),
+    (["§1 Let n be 50.", "§2 If n is less than 1 or greater than 10, say 5."], "SYNTAX",
+     "each side of 'or' is a whole condition, (x is less than 1 or x is greater than 10)",
+     ["§1 Let n be 50.", "§2 If (n is less than 1 or n is greater than 10), say 5."]),
+    (["§1 Let n be 50.", "§2 If n is not at least 1 and at most 10, say 5."], "SYNTAX",
+     "a 'not' for both sides stands in front, not (x is at least 1 and x is at most 10)",
+     ["§1 Let n be 50.", "§2 If not (n is at least 1 and n is at most 10), say 5."]),
+    (["§1 Let n be 5.", "§2 If n is 5 and n is not less than 1 or greater than 10, say n."], "SYNTAX",
+     "a 'not' for both sides stands in front, not (x is less than 1 or x is greater than 10)",
+     ["§1 Let n be 5.", "§2 If n is 5 and not (n is less than 1 or n is greater than 10), say n."]),
+    (["§1 Let n be 5.", "§2 If n is between 1 and 10, say n."], "SYNTAX",
+     "nothing: (x is at least 1 and x is at most 10)",
+     ["§1 Let n be 5.", "§2 If (n is at least 1 and n is at most 10), say n."]),
+    (["§1 Let n be 50.", "§2 If n is 50 and n is not between 1 and 10, say 5."], "SYNTAX",
+     "nothing: not (x is at least 1 and x is at most 10)",
+     ["§1 Let n be 50.", "§2 If n is 50 and not (n is at least 1 and n is at most 10), say 5."]),
+    (["§1 Let n be 5.", "§2 If n is larger than 3, say n."], "SYNTAX", "or 'a is greater than b'",
+     ["§1 Let n be 5.", "§2 If n is greater than 3, say n."]),
+    (["§1 Let xs be list of 3 copies of 5.", "§2 Say item 1 of xs."], "SYNTAX", "or 'a list of 3 copies of 0'",
+     ["§1 Let xs be a list of 3 copies of 5.", "§2 Say item 1 of xs."]),
+    (["§1 Let xs be the list 4 and 5.", "§2 Say item 1 + 1 of xs."], "SYNTAX", "in parentheses: item (k + 1) of xs",
+     ["§1 Let xs be the list 4 and 5.", "§2 Say item (1 + 1) of xs."]),
+    (["§1 Let xs be the list 4 and 5.", "§2 Set item 1 + 1 of xs to 5.", "§3 Say item 2 of xs."], "SYNTAX",
+     "in parentheses: item (k + 1) of xs",
+     ["§1 Let xs be the list 4 and 7.", "§2 Set item (1 + 1) of xs to 5.", "§3 Say item 2 of xs."]),
+    (["§1 Let xs be the list 2 and 3.", "§2 Say item 1 plus item 2 of xs."], "SYNTAX",
+     "an item is written 'item N of xs'", ["§1 Let xs be the list 2 and 3.", "§2 Say item 1 of xs plus item 2 of xs."]),
+    (["§1 Let lo be 1.", "§2 If 5 is between lo and 10, say 5."], "SYNTAX",
+     "nothing: (x is at least 1 and x is at most 10)",
+     ["§1 Let lo be 1.", "§2 If (5 is at least lo and 5 is at most 10), say 5."]),
+    (["§1 If 5 > 1 and < 9, say 5."], "SYNTAX",
+     "each side of 'and' is a whole condition, (x is at least 1 and x is at most 10)",
+     ["§1 If (5 > 1 and 5 < 9), say 5."]),
+    (["§1 If 5 is even or odd, say 5."], "SYNTAX",
+     "each side of 'or' is a whole condition, (x is less than 1 or x is greater than 10)",
+     ["§1 If (5 is even or 5 is odd), say 5."]),
+    (["§1 Say square of 25.0."], "SYNTAX",
+     "'square' cannot begin an expression: its phrase is 'the square root of a'", ["§1 Say the square root of 25.0."]),
+    (["§1  Say 5."], "LINE-FORM", "§1 and one space", ["§1 Say 5."]),
+    (["§1 Let xs be the list.", "§2 Append 5 to xs.", "§3 Say item 1 of xs."], "SYNTAX", "a list of 0 copies of 0",
+     ["§1 Let xs be a list of 0 copies of 0.", "§2 Append 5 to xs.", "§3 Say item 1 of xs."]),
+    (["§1 Let xs be the list 4 and 5.", "§2 Say length of xs."], "SYNTAX",
+     "'length' cannot begin an expression: its phrase is 'the length of xs'",
+     ["§1 Let xs be the list 1, 2, 3, 4 and 5.", "§2 Say the length of xs."]),
+    (["§1 Let n be 3.", "§2 While n > 0, at most n times, do the following.", "§2.1 Decrease n by 1.", "§3 Say 5."],
+     "SYNTAX", "N a whole number in digits",
+     ["§1 Let n be 3.", "§2 While n > 0, at most 3 times, do the following.", "§2.1 Decrease n by 1.", "§3 Say 5."]),
+    (["§1 If 1 is 1, do the following.", "  §1.1 Say 5."], "LINE-FORM", "begins without a space",
+     ["§1 If 1 is 1, do the following.", "§1.1 Say 5."]),
+    (["§1 Let power be 5.", "§2 Say power."], "SYNTAX", "read 'power', a word of the language itself",
+     ["§1 Let powers be 5.", "§2 Say powers."]),
+    (["§1 Let the sum be 5.", "§2 Say the sum."], "SYNTAX", "read 'sum', a word of the language itself",
+     ["§1 Let the total be 5.", "§2 Say the total."]),
+    (["§1 Let v be 5.", "§2 Set v to 5.0.", "§3 Say v."], "TYPE", "30 is an int, 30.0 is not",
+     ["§1 Let v be 4.0.", "§2 Set v to 5.0.", "§3 Say v."]),
+    (["§1 Define rate as 0.", "§2 Notwithstanding §1, define rate as 5.0, provided that true.", "§3 Say rate."], "TYPE",
+     "one type: fix here, int before",
+     ["§1 Define rate as 0.0.", "§2 Notwithstanding §1, define rate as 5.0, provided that true.", "§3 Say rate."]),
+    (["§1 Let k be 1.", "§2 If true, set k to 5.", "§3 We claim that k is 5, given §1 and §2.", "§4 Say k."],
+     "PREMISE-TARGET", "where it stands in a block, as a clause of its own",
+     ["§1 Let k be 1.", "§2 If true, do the following.", "§2.1 Set k to 5.",
+      "§3 We claim that k is 5, given §1 and §2.1.", "§4 Say k."]),
+]
+
+
+def slips_missed(compiled):
+    bad = []
+    for lines, code, words, _ in SLIPS:
+        e = compiled(prog(*lines)).error
+        if e is None or e.code != code or words not in e.msg:
+            bad.append("%r: %s" % (lines[-1], e and e.msg))
+    return bad
+
+
+def slip_rows():
+    """The words of a refusal: no part of the contract, and what a newcomer has to go on."""
+    bad = slips_missed(compile_bytes)
+    row(not bad, "messages: %d slips of newcomers are refused in words that say what to write" % len(SLIPS),
+        "; ".join(bad[:3]))
+    outs = []
+    for _, _, _, lines in SLIPS:
+        comp = compile_bytes(prog(*lines))
+        outs.append(comp.error.code if not comp.ok else bytes(Interp(comp.prog, comp.an, comp.law_seal,
+                                                                     comp.text_seal).run().out).decode())
+    row(all(o in ("5\n", "5.0\n") for o in outs), "messages: written as the message has it, each of them runs and "
+        "says 5", [o for o in outs if o not in ("5\n", "5.0\n")][:3])
+    told = {}
+    for w, phrase in SYNTAX.PHRASE_HEADS.items():
+        alone = compile_bytes(prog("§1 Let a be 5.0.", "§2 Say %s a." % w)).error
+        told[w] = alone is not None and alone.msg.endswith(": its phrase is '%s'%s" % (
+            phrase, "; or '%s'" % SYNTAX.MEANT[w] if w in SYNTAX.MEANT else "")) and compile_bytes(prog(
+                "§1 Decimals are floats.", "§2 Let a be %s." % ("5" if w in ("quotient", "remainder") else "5.0"),
+                "§3 Let b be 2.", "§4 Let xs be the list 1 and 2.", "§5 Say %s." % phrase,
+                "§6 Say %s." % SYNTAX.MEANT.get(w, phrase))).ok
+    row(all(told.values()), "messages: a word that begins a phrase only after 'the' is refused with its phrase written "
+        "out, and each of the %d phrases compiles as it is written there" % len(told), [w for w in told if not told[w]])
+    kept, SYNTAX.COMPARES = SYNTAX.COMPARES, ()
+    try:
+        bad = slips_missed(compile_bytes)
+    finally:
+        SYNTAX.COMPARES = kept
+    plant("a-message-that-does-not-help", len(bad) == 2, "with the parser blind to a second comparison: %s" % bad)
+
+
+def tiny_rows():
+    """A decimal of which nothing is left has a note of its own among those on rounded decimals, which most programs
+    draw."""
+    laws = [("fixed", "0.0000000001", "0.0", 1), ("fixed", "0.0000000002", "0.00000000023283064365386962890625", 0),
+            ("fixed", "0.0", "0.0", 0), ("floats", "0.%s1" % ("0" * 330), "0.0", 1),
+            ("floats", "0.0000000001 > 0.0", "true", 0)]
+
+    def missed():
+        out = []
+        for decimals, say, prints, notes in laws:
+            c = compile_bytes(prog("§1 Decimals are %s." % decimals, "§2 Say %s." % say))
+            got = bytes(Interp(c.prog, c.an, c.law_seal, c.text_seal).run().out).decode("utf-8").rstrip("\n")
+            if (got, sum(n["note"] == "STORED-AS-ZERO" for n in c.an.notes)) != (prints, notes):
+                out.append("%s: %s" % (say[:20], got))
+        return out
+    row(not missed(), "front end: a decimal other than 0.0 that is stored as 0.0 is noted as such, a Fix and a Float; one "
+        "that keeps a digit is not", "; ".join(missed()))
+    kept, SEMA.Analysis.gone = SEMA.Analysis.gone, lambda *a: None
+    try:
+        silent = missed()
+    finally:
+        SEMA.Analysis.gone = kept
+    plant("a-lost-decimal-not-said", len(silent) == 2, "with the analysis silent both go unsaid: " + "; ".join(silent))
 
 
 # ------------------------------------------------------------------ compile-time refusals
@@ -248,6 +1074,56 @@ def compile_refusal_rows():
                            "§2 To pong, do the following.", "§2.1 Ping."))
     row(not c.ok, "compile refusal: mutual recursion between procedures (UNKNOWN-PROCEDURE or PERFORM-BEFORE-DEFINITION)",
         "" if not c.ok else "compiled")
+
+
+# A numeral is as long as its author writes it (SPEC §2), whatever the host's limit on int() is.
+BIG, NOUGHTS = "7" * 5000, "0" * 5000
+LONG_NUMERALS = [
+    ("an integer", ["§1 Say %s." % BIG], "LITERAL-RANGE"),
+    ("a one after 5000 zeros", ["§1 Say %s1." % NOUGHTS], "OK"),
+    ("a decimal's fraction", ["§1 Say 0.%s." % BIG], "OK"),
+    ("a decimal's whole part", ["§1 Say %s.5." % BIG], "LITERAL-RANGE"),
+    ("a While's bound", ["§1 While false, at most %s times, do the following." % BIG, "§1.1 Say 1."], "FUEL"),
+    ("a label", ["§%s Say 1." % BIG], "NUMBERING"),
+    ("a label of zeros and a one", ["§%s1 Say 1." % NOUGHTS], "OK"),
+    ("a reference", ["§1 We claim that true, given §%s." % BIG], "UNKNOWN-CLAUSE"),
+]
+
+
+def long_numeral_rows():
+    host = sys.get_int_max_str_digits() if hasattr(sys, "get_int_max_str_digits") else None
+
+    def wrong():
+        bad = []
+        if host is not None:
+            sys.set_int_max_str_digits(640)         # the least a host can set
+        try:
+            for what, lines, want in LONG_NUMERALS:
+                try:
+                    c = compile_bytes(prog(*lines))
+                    got = "OK" if c.ok else c.error.code
+                except ValueError:
+                    got = "a ValueError"
+                if got != want:
+                    bad.append("%s: %s, not %s" % (what, got, want))
+        finally:
+            if host is not None:
+                sys.set_int_max_str_digits(host)
+        return bad
+    bad = wrong()
+    row(not bad, "numerals of 5000 digits: %d texts are read, or refused by name, under the least limit a host can set"
+        % len(LONG_NUMERALS), "; ".join(bad))
+    if host is None:
+        return                                      # a CPython without that limit: int() reads them all
+    syn, saved = sys.modules["orlog.syntax"], SEMA.whole
+    SEMA.whole = syn.whole = int
+    try:
+        bad = wrong()
+    finally:
+        SEMA.whole = syn.whole = saved
+    plant("numerals-read-by-int", len(bad) == 7 and all("ValueError" in b for b in bad), "with the digits given to "
+          "int() whole, %d of the %d texts end in a ValueError (a reference is compared as text)" % (
+              len(bad), len(LONG_NUMERALS)))
 
 
 # ------------------------------------------------------------------ runtime refusals, identical across backends
@@ -3272,9 +4148,20 @@ def main():
     arb = Arbiter(workdir, backends=backends)
     door_rows()
     seal_rows()
+    phrase_rows(arb)
+    reading_note_rows()
+    heard_rows(workdir, backends)
+    rule_rows()
+    sign_rows()
     spelling_rows()
     compile_refusal_rows()
+    long_numeral_rows()
     spec_rows()
+    reach_rows(arb)
+    reading_rows()
+    escape_rows()
+    tiny_rows()
+    slip_rows()
     order_rows()
     firewall_rows()
     codegen_rows()

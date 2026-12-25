@@ -1,7 +1,7 @@
 """Orlog OL-0 command line.
 
   python orl.py run FILE... [--backends python,c99,rust] [--witness DIR]
-  python orl.py check FILE            the door, the law, the seals, the literal notes
+  python orl.py check FILE            the door, the law, the seals, the notes on literals and readings
   python orl.py court FILE [--ledger PATH] [--registry PATH]
   python orl.py stamp FILE            writes FILE.stamped: check syllables and the seal line
   python orl.py ratify FILE --claim LABEL --note TEXT [--ground KIND] [--theorem NAME]
@@ -45,10 +45,26 @@ def cmd_check(a):
     print("text-seal %s" % comp.text_seal)
     print("law-seal  %s (%s)" % (comp.law_seal, comp.seal_words))
     for n in comp.an.notes:
-        print("note %s §%s: %s stored as %s (%s)" % (n["note"], n["clause"], n["literal"], n["stored"], n["rule"]))
+        print("note %s §%s: %s %s as %s (%s)" % (n["note"], n["clause"], n["literal"], "read" if n["note"] == "READ-AS"
+                                                 else "stored", n["stored"], n["rule"]))
     print("clauses %d, claims %d, line checks verified %d" % (len(comp.prog.clauses), len(comp.an.claims),
                                                                comp.prog.line_checks))
     return 0
+
+
+def say_notes(comp):
+    """What can make a law other than its text looks, for a person who runs it and does not ask check: a text without a
+    clause, and the notes on its clauses. A rounded decimal and a joiner in free text stay with check."""
+    said = [] if comp.prog.clauses else ["NO-CLAUSE: the text has no clause, so nothing is run; were its line ends lost?"]
+    said += ["%s at line %s, column %s: %s" % (e["rule"], e["line"], e["col"], e["reason"]) for e in comp.canon.events
+             if e["cls"] == "NOTE" and e["rule"] != "JOINER-IN-FREE-TEXT"]
+    said += ["%s at §%s: %s %s as %s (%s)" % (n["note"], n["clause"], n["literal"], "read" if n["note"] == "READ-AS"
+                                              else "stored", n["stored"], n["rule"])
+             for n in comp.an.notes if n["note"] != "LITERAL-ROUNDED"]
+    for s in said[:10]:
+        print("    NOTE " + s)
+    if len(said) > 10:
+        print("    NOTE and %d more: orl.py check prints each" % (len(said) - 10))
 
 
 def cmd_run(a):
@@ -62,6 +78,8 @@ def cmd_run(a):
         comp, w, ref = arb.arbitrate(read(f), name)
         if not comp.ok:
             print("%-18s REFUSED %s at line %s" % (name, w["refusal"]["code"], w["refusal"]["line"]))
+            if comp.canon.text is not None and comp.canon.lead:
+                print("    " + comp.error.msg)      # it names the file's line, which is another
             worst = max(worst, 1)
             continue
         if ref is None:                     # the host's budget stopped the reference: no verdict, no receipt
@@ -75,6 +93,7 @@ def cmd_run(a):
         line += ("  refused the floating-point state at entry [%s]" % ",".join(w["fpenv_broken"])
                  if w.get("fpenv_broken") else "")
         print(line)
+        say_notes(comp)
         for n in w["mismatch_notes"]:
             print("    NOTE %s" % json.dumps(n, sort_keys=True))
         if a.show:
@@ -118,6 +137,7 @@ def cmd_court(a):
     # the run first: a refusal outside every claim, and a backend that did not build, were invisible in the reading
     # and the exit status (the reporting pass's finding 6)
     print("run %s" % p["summary"]["run"])
+    say_notes(comp)
     print("integrity %s" % p["summary"]["integrity"])
     for r in p["rows"]:
         print("%s  %s" % (r["clause"], r["text"][:110]))
