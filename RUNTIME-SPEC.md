@@ -17,7 +17,8 @@ output file, the receipt and refusals.
   no `__int128`, no `__builtin_*`, no `#pragma` other than `STDC FP_CONTRACT OFF`. Only the standard library
   (`stdint.h stdio.h stdlib.h string.h math.h float.h limits.h`). Include `<float.h>` first, then
   `#if FLT_EVAL_METHOD != 0` → `#error` (before `<float.h>` the macro is undefined and the test passes vacuously),
-  and `#pragma STDC FP_CONTRACT OFF`. 128-bit products and quotients are
+  and `#pragma STDC FP_CONTRACT OFF`. A 32-bit x86 build without SSE2 is an `#error` too: with SSE1 alone clang gives
+  `FLT_EVAL_METHOD` 0 while double operations run on the x87 stack. 128-bit products and quotients are
   built from `uint64_t` halves. Signed overflow must never occur (it is undefined in C): test before you add.
   `INT64_MIN % -1` and `INT64_MIN / -1` are undefined in C: never evaluate them. The floating-point check at entry
   (below) is the one exception to the headers and extensions named here.
@@ -31,7 +32,8 @@ output file, the receipt and refusals.
   argument that is not 64 hex digits; 3 in C for a misuse of the runtime by the generated code or an allocation that
   fails; 4 in both when the floating-point state at entry is refused (below). None of these is a refusal of the
   contract, and none writes a receipt that claims one. (Amended 2026-10-25 to what both runtimes do: prosecutor F29.
-  Amended 2026-12-01 for status 4: DH-4.)
+  Amended 2026-12-01 for status 4: DH-4. Added 2026-12-24: the generated Python program gives status 2 when a file
+  cannot be opened or written, and for wrong usage; it does not look at the form of a seal argument.)
 - **The floating-point state at entry (DH-4, added 2026-12-01).** `orl_init` and `Rt::init` check, before anything
   else and before any file is opened, that the state is the one the arithmetic assumes: rounding to nearest, ties to
   even; no flush-to-zero; no denormals-are-zero; no multiply and add fused; every floating-point exception masked.
@@ -188,8 +190,9 @@ ended. Now every heap text and list the C runtime makes has exactly one owner, a
 - **Rule.** Never let a store free before it copies, and never add a maker of heap texts or lists that does not push
   onto the temp stack. None of this is visible in an output or a receipt.
 
-Rust and Python own their values by scope (`Vec<u8>`, `Vec<i64>`, Python objects); the generated mark and release
-are no-ops there.
+Rust and Python own their values by scope (`Vec<u8>`, `Vec<i64>`, Python objects), and the scope of what a statement
+makes is the statement. The Rust program has a block between the mark and the release that declares the statement's
+temporaries, and the Python program lets go of its texts and lists at the release.
 
 ## 5. The event hash chain
 
