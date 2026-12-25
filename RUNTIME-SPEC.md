@@ -120,8 +120,9 @@ Notes the vectors enforce:
   - A NaN, decided on the bits, gives the canonical NaN. ±0 and ±inf return x. Any other x gives x·2^n rounded once,
     to nearest even.
   - n is an i64. A runtime may first clamp it to [−3000, 3000], which changes no result.
-  - The C runtime multiplies by exact powers of two, by the method of musl's `scalbn`. When n < −1022, the first
-    factor 2^−969 leaves the final factor below 2^−53, so a subnormal result is rounded once.
+  - The C runtime multiplies by exact powers of two. Its two branches are the text of musl's `scalbn` (MIT licence; the
+    notice stands above the function in `rt_c/orlog_rt.h`). When n < −1022, the first factor 2^−969 leaves the final
+    factor below 2^−53, so a subnormal result is rounded once.
   - The Rust runtime rounds the integer significand itself.
   - The Python backend's runtime (`rt_py.py`) reads |x|·2^n as m·2^s from the bits, and CPython's int / int true
     division rounds that rational once; an `OverflowError` gives the infinity with x's sign.

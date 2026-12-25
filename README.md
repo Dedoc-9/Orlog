@@ -279,3 +279,5 @@ Verðandi → Ørlǫg.
 ## License
 
 [AGPL-3.0-only](LICENSE): the GNU Affero General Public License, version 3, and no later version.
+One function of the C runtime, `orl_f_scaleb` in [`rt_c/orlog_rt.h`](rt_c/orlog_rt.h), holds text of musl's `scalbn`,
+which is under the MIT licence; its notice stands there.

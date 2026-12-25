@@ -858,8 +858,31 @@ static inline int64_t orl_f_logb(double x, uint32_t c) {
 
 /* 'X scaled by 2 to the power N' (IEEE 754-2019 5.3.3 scaleB): x * 2^n, one rounding to nearest even; a signed
    infinity past the range, a subnormal or a signed zero below it; never refuses. By multiplications with exact
-   powers of two (the method of musl's scalbn): when n < -1022 the first steps leave the final factor below
-   2^-53, so a subnormal result is rounded once. n is first clamped to [-3000, 3000], which changes no result. */
+   powers of two: when n < -1022 the first steps leave the final factor below 2^-53, so a subnormal result is
+   rounded once. n is first clamped to [-3000, 3000], which changes no result.
+
+   The two branches on k are the text of musl's scalbn (src/math/scalbn.c), with k for its n. musl's notice, under
+   the MIT licence:
+
+   Copyright (c) 2005-2020 Rich Felker, et al.
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in all
+   copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE. */
 static inline double orl_f_scaleb(double x, int64_t n) {
     double y = x;
     int k;
