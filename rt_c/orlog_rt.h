@@ -43,6 +43,10 @@
 #if FLT_EVAL_METHOD != 0
 #error "orlog_rt.h: FLT_EVAL_METHOD must be 0 (every double operation evaluated in binary64)"
 #endif
+/* clang gives 0 for 32-bit x86 with SSE1 alone, where every double operation still runs on the x87 stack. */
+#if (defined(__i386__) || defined(_M_IX86)) && !defined(__SSE2__) && !(defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#error "orlog_rt.h: a 32-bit x86 build needs SSE2 (without it double operations are rounded twice)"
+#endif
 #pragma STDC FP_CONTRACT OFF
 
 #include <fenv.h>

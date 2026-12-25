@@ -2,6 +2,7 @@
 # Bit-level algorithms, written apart from the reference's rationals (numeric_ref.py).
 import hashlib as _hashlib
 import math as _math
+import os as _os
 import struct as _struct
 import sys as _sys
 
@@ -70,6 +71,16 @@ def _dec(mag_int, frac_num, frac_den_pow2):
     return s + "." + digits
 
 
+def _cannot_write(kind, e, tb):
+    """A file that cannot be written ends the program as in C and Rust: status 2, one line on stderr, no receipt of a
+    result. Not sys.exit: the interpreter would try the same write again as it closes its files."""
+    if not issubclass(kind, OSError):
+        return _sys.__excepthook__(kind, e, tb)
+    _sys.stderr.write("cannot write: %s\n" % e)
+    _sys.stderr.flush()
+    _os._exit(2)
+
+
 class Rt:
     def __init__(self, backend, law_hex, text_hex, claim_clauses, argv):
         if len(argv) < 3:
@@ -80,11 +91,12 @@ class Rt:
         self.claims = [[0, 0, 0, 0, 0] for _ in claim_clauses]
         try:
             self.out = open(argv[1], "wb")
-            self.receipt_path = argv[2]
+            self.receipt = open(argv[2], "wb")      # at the start, as the C and Rust runtimes do
             self.trace = open(argv[3], "wb") if len(argv) > 3 else None
         except OSError as e:
             _sys.stderr.write("cannot open: %s\n" % e)
             _sys.exit(2)
+        _sys.excepthook = _cannot_write         # the files are open: from here on an OSError is a write that failed
         self.out_hash = _hashlib.sha256()
         self.out_len = 0
         self.head = _hashlib.sha256(b"orlog-trace-0" + bytes.fromhex(law_hex)).digest()
@@ -109,12 +121,13 @@ class Rt:
         for i, cl in enumerate(self.claim_clauses):
             a = self.claims[i]
             lines.append("claim %d %d %d %d %d %d %d" % (i, cl, a[0], a[1], a[2], a[3], a[4]))
-        lines.append("end")
-        with open(self.receipt_path, "wb") as fh:
-            fh.write(("\n".join(lines) + "\n").encode("ascii"))
+        # the output and the trace are closed first: a receipt never speaks for bytes that were not written
         self.out.close()
         if self.trace is not None:
             self.trace.close()
+        lines.append("end")
+        with self.receipt as fh:
+            fh.write(("\n".join(lines) + "\n").encode("ascii"))
 
     def refuse(self, code, c):
         self._ev(b"R", c, code.encode("ascii"))

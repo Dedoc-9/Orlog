@@ -23,6 +23,7 @@ sys.path.insert(0, os.path.join(ROOT, "src"))
 
 from orlog import canon as CANON  # noqa: E402
 from orlog import court as COURT  # noqa: E402
+from orlog import interp as INTERP  # noqa: E402
 from orlog import numeric_ref as N  # noqa: E402
 from orlog import seal as SEAL  # noqa: E402
 from orlog import sema as SEMA  # noqa: E402
@@ -1158,6 +1159,76 @@ def runtime_refusal_rows(arb):
             % (code, ",".join(w.get("agreeing", []))), "" if ok else json.dumps(w.get("mismatch_notes"))[:400])
 
 
+def list_text_rows():
+    """A text past 2^24 bytes is refused (SPEC §7), so the reference writes a list's text no further than that: the
+    backends refuse at once, where 2^24 copies of the smallest float would be 18 GB of text."""
+    whole = 22 * 800000
+
+    def written(module):
+        return len(module.fmt([N.I64_MIN] * 800000, ("list", "int")))
+    got = written(INTERP)
+    ok = N.TEXT_MAX < got <= N.TEXT_MAX + 22
+    row(ok, "a list whose text would pass 2^24 bytes is written on the reference no further than the item that passes "
+        "them (%d bytes of %d)" % (got, whole), "" if ok else "past the bound by %d bytes" % (got - N.TEXT_MAX))
+    got = written(planted("src/orlog/interp.py", [("                break\n        return bytes(buf",
+                                                   "                pass\n        return bytes(buf")]))
+    plant("list-text-written-whole", got == whole, "with the stop taken out, all %d bytes are written before the "
+          "refusal" % got)
+
+
+# ------------------------------------------------------------------ chains longer than CPython's nested calls
+def chained(n):
+    """n rules that each name the one before, then n procedures that each perform the one before."""
+    rules = ["§1 Define r1 as 1."] + ["§%d Define r%d as r%d plus 1." % (k, k, k - 1) for k in range(2, n + 1)]
+    procs = ["§%d To p1, do the following." % (n + 1), "§%d.1 Say r%d." % (n + 1, n)]
+    for k in range(2, n + 1):
+        procs += ["§%d To p%d, do the following." % (n + k, k), "§%d.1 Perform p%d." % (n + k, k - 1)]
+    return prog(*rules + procs + ["§%d Perform p%d." % (2 * n + 1, n)])
+
+
+def chain_length_rows(workdir):
+    """No sentence bounds a chain (§13 bounds one statement's tree), so the host's limit on nested calls, 1,000 by
+    default, must not decide whether a law runs; and a run leaves that limit as it found it. The C and Rust programs
+    have no such limit."""
+    n, limit = 1200, sys.getrecursionlimit()
+    law = chained(n)
+    want = "COMPLETED, %r, agreeing ['python']" % (b"%d\n" % n)
+
+    def seen(mutate=None):
+        try:
+            comp, w, ref = Arbiter(workdir, backends=("python",), mutate=mutate).arbitrate(law, "chained")
+            got = "%s, %r, agreeing %s" % (w["reference"]["status"], bytes(ref.out), w["agreeing"])
+        except RecursionError as e:
+            got = "RecursionError: %s" % e
+        if sys.getrecursionlimit() != limit:
+            got += "; the host's limit was %d and is now %d" % (limit, sys.getrecursionlimit())
+        return got
+    got = seen()
+    row(got == want, "chains: %d procedures that each perform the one before, over %d rules that each name the one "
+        "before, run on the reference and on the Python backend alike" % (n, n), "" if got == want else got)
+    got = seen(mutate_with("python", lambda src: src.replace("_sys.setrecursionlimit(", "str(")))
+    plant("chain-limit-not-raised-python", got == want.replace("['python']", "[]"), "with the generated program's "
+          "limit left at the host's, the program does not agree: " + got)
+    comp = compile_bytes(law)
+
+    def alone(edits=(), an=comp.an):
+        interp = planted("src/orlog/interp.py", edits).Interp if edits else Interp
+        try:
+            return interp(comp.prog, an, comp.law_seal, comp.text_seal).run().status
+        except (RecursionError, AttributeError) as e:
+            return "%s: %s" % (type(e).__name__, e)
+    got = alone([("        sys.setrecursionlimit(max(_HOST + _NEEDS))\n    try:\n", "    try:\n")])
+    plant("chain-limit-not-raised-reference", got.startswith("RecursionError"), "with the reference's limit left at "
+          "the host's, the run ends in a traceback: " + got)
+    # A law read back from its bytes (research/law-sufficiency's decoders) comes with its rules, overrides and claims.
+    bare = type("ReadBack", (), {k: getattr(comp.an, k) for k in ("rules", "overrides", "claims")})
+    got = alone(an=bare)
+    row(got == "COMPLETED", "chains: the reference runs them on an analysis that holds only what a law does", got)
+    got = alone([("sum(isinstance(c.stmt, ProcDef) for c in self.prog.top)", "len(self.an.procs)")], bare)
+    plant("chain-count-not-of-the-law", got.startswith("AttributeError"), "with the chain counted on the front end's "
+          "own table, a law read back does not run: " + got)
+
+
 # ------------------------------------------------------------------ the binary exponent and scaling (SPEC §16)
 def _o_logb(x):
     """The binary exponent read from float.hex(): a derivation that never imports numeric_ref."""
@@ -1929,6 +2000,34 @@ def independence_rows(workdir, backends):
         "(tests/vectors_independent.py)" % (m1.group(1) if m1 else "?", m1.group(2) if m1 else "?",
                                             m2.group(1) if m2 else "?", len(caught)),
         "" if ok else (r.stdout[-600:] + r.stderr[-600:]))
+
+
+def x87_rows(workdir, backends):
+    """32-bit x86 with SSE1 alone: clang gives FLT_EVAL_METHOD 0, yet every double operation runs on the x87 stack and
+    is rounded twice. The header must refuse that build. Only its preprocessing is asked for: no 32-bit library.
+    SSE2 is asked for by name: Debian's clang 19 leaves it out of -march=pentium4 for a 32-bit target."""
+    if "c99" not in backends:
+        return
+    import subprocess
+
+    def says(header):
+        out = {}
+        for name, more in (("pentium3", []), ("pentium3 -msse2", ["-msse2"])):
+            r = subprocess.run(["clang"] + C_FLAGS + ["--target=i386", "-march=pentium3"] + more + ["-E", header],
+                               cwd=ROOT, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            out[name] = [l.strip()[-80:] for l in r.stderr.splitlines() if ": error: \"orlog_rt.h: " in l]
+        return out
+    got = says("rt_c/orlog_rt.h")
+    ok = len(got["pentium3"]) == 1 and "needs SSE2" in got["pentium3"][0] and not got["pentium3 -msse2"]
+    row(ok, "the C header refuses a 32-bit x86 build without SSE2 (-march=pentium3) by its own #error, and does not "
+        "refuse one with it (-msse2)", "" if ok else str(got)[:300])
+    guard, bare = "#if (defined(__i386__) || defined(_M_IX86)) &&", os.path.join(workdir, "no-sse2-guard.h")
+    text = read("rt_c/orlog_rt.h").decode("utf-8")
+    with open(bare, "wb") as fh:
+        fh.write(text.replace(guard, "#if 0 &&").encode("utf-8"))
+    got = says(os.path.relpath(bare, ROOT).replace(os.sep, "/"))
+    plant("c-header-trusts-flt-eval-method", text.count(guard) == 1 and not got["pentium3"], "with the guard taken "
+          "out the pentium3 build is refused by nothing in the header: %s" % got)
 
 
 def isolation_rows(backends):
@@ -2832,6 +2931,56 @@ def program_rows(workdir, backends):
           "%.1f MiB" % (ppk / MB), equivalent=nt)
 
 
+E21_STATEMENTS = ["§1 Let t be \"x\".", "§2 For each i from 1 to 22, do the following.", "§2.1 Set t to t followed by t.",
+                  "§3 Let xs be a list of 500000 copies of 1.", "§4 Let u be t.", "§5 Let ys be xs.",
+                  "§6 For each j from 1 to 1, do the following."]
+
+
+def statement_peaks(backend, generate):
+    """(exit status, peak memory) of one backend's program after 4, then 24 pairs of statements: one reads a text of
+    4 MiB, one a list of 500,000 items. They stand in a loop of one turn: a second turn would write over what the first
+    had made, and at the top a program may be cut into several functions."""
+    import subprocess
+    from orlog.arbiter import RS_FLAGS
+    from orlog.lower import Lowered
+    peaks = []
+    for n in (4, 24):
+        pairs = ["§6.%d Set %s." % (k + 1, "ys to xs" if k % 2 else "u to t") for k in range(2 * n)]
+        src = generate(Lowered(compile_bytes(prog(*E21_STATEMENTS + pairs))))
+        with tempfile.TemporaryDirectory(prefix="orlog-e21-") as tmp:
+            with open(os.path.join(tmp, "p.src"), "wb") as fh:
+                fh.write(src.encode("utf-8"))
+            cmd = [sys.executable, "-I", "-B", "p.src"]
+            if backend == "rust":
+                subprocess.run(["rustc"] + RS_FLAGS + ["--crate-name", "p", "p.src", "-o", "p.exe"], cwd=tmp,
+                               capture_output=True)
+                cmd = [os.path.join(tmp, "p.exe")]
+            peaks.append(child_peak(cmd + ["out.bin", "receipt.txt"], tmp))
+    return peaks
+
+
+def statement_memory_rows(backends):
+    """Red team E21 for the two other programs: a statement's texts and lists end with the statement."""
+    if not {"python", "rust"} & set(backends):
+        return
+    from orlog.arbiter import RS_RT
+    MB = 1 << 20
+
+    def grown(**gens):
+        """The backends whose peak grows, or whose program fails, and what was seen."""
+        peaks = {b: statement_peaks(b, gen) for b, gen in sorted(gens.items()) if b in backends}
+        grew = [b for b, ((r1, p), (r2, q)) in peaks.items() if r1 or r2 or not p or q - p >= 16 * MB]
+        return grew, ", ".join("%s %d and %d MiB" % (b, p // MB, q // MB) for b, ((_, p), (_, q)) in peaks.items())
+    grew, said = grown(python=ARB.gen_py.generate, rust=lambda low: ARB.gen_rs.generate(low, RS_RT))
+    row(not grew, "memory: the peak of each program that owns its values is flat as 4 and then 24 pairs of statements "
+        "each read a 4 MiB text and a 500,000-item list (%s)" % said, "it grows with the statements" if grew else "")
+    kept = [("temp_scopes(f)\n", "{None: f.temps}\n")]     # every temporary the function's, as before the repair
+    py, rs = planted("src/orlog/gen_py.py", kept), planted("src/orlog/gen_rs.py", kept)
+    grew, said = grown(python=py.generate, rust=lambda low: rs.generate(low, RS_RT))
+    plant("temporaries-kept-to-the-functions-end", grew == [b for b in ("python", "rust") if b in backends], "with every "
+          "temporary the function's own, the peak of each grows with the statements: " + said)
+
+
 SPEC_CODE_RE = re.compile(r"`([A-Z][A-Z0-9-]+)`")
 
 
@@ -2910,6 +3059,50 @@ def law_plants(arb):
           % (",".join(w.get("agreeing", [])), st))
 
 
+def written_list_rows(workdir, backends):
+    """A list of written numbers is one table in a generated program, not a temporary and a call for each number: a
+    program reads nothing, so data stands in its text, and each call is work for the compilers that a table is not."""
+    from orlog import lower
+    items = ["%s%d%s" % ("-" if k % 3 == 0 else "", k, ".5" if k % 2 else "") for k in range(1, 3001)]
+    text = prog("§1 Let xs be the list %s and -0.25." % ", ".join(items),
+                "§2 Say item 3000 of xs followed by \" \" followed by item 2999 of xs.",
+                "§3 Let ys be the list -1, - -2 and 9223372036854775807.", "§4 Say ys.",
+                "§5 Let ts be the list true, false and true.", "§6 Say ts.",
+                "§7 For each i from 1 to 2, do the following.", "§7.1 Let zs be the list 1 and 2.",
+                "§7.2 Set item i of zs to 7.", "§7.3 Say zs.")
+    want = b"-3000.0 2999.5\n[-1, 2, 9223372036854775807]\n[true, false, true]\n[7, 2]\n[1, 7]\n"
+
+    def run(name):
+        comp, w, ref = Arbiter(workdir, backends=backends).arbitrate(text, name)
+        return w, ref, len(lower.Lowered(comp).main.temps)
+    w, ref, temps = run("written-list")
+    ok = w["dissent_kind"] == "NONE" and len(w["agreeing"]) == len(backends) and bytes(ref.out) == want and temps < 40
+    row(ok, "codegen: 3,009 written items in four lists (whole, fixed, negated, promoted, truth values; one made anew in "
+        "a loop) are four tables and %d temporaries in all, and [%s] agree with the reference" % (
+            temps, ",".join(w["agreeing"])), "" if ok else "%s %s" % (w["dissent_kind"], bytes(ref.out)[:200]))
+    written = lower.written
+    lower.written = lambda e: None
+    try:
+        temps = run("written-list-old")[2]
+    finally:
+        lower.written = written
+    plant("a-temporary-for-each-number", temps > 3000, "with no item taken as written, the same text lowers to %d "
+          "temporaries, so the row fails" % temps)
+
+    def unsigned(e):                    # the negation's operation counted, its sign lost
+        got = written(e)
+        return None if got is None else (abs(got[0]) if isinstance(e, SYNTAX.Un) else got[0], got[1])
+    lower.written = unsigned
+    try:
+        w, ref, _ = run("written-list-sign")
+    finally:
+        lower.written = written
+    plant("a-written-sign-lost", sorted(w["dissenting"]) == sorted(backends) and ref.status == "COMPLETED",
+          "the reference does not lower, so it sees the loss: %s dissents [%s] at event %s"
+          % (w["dissent_kind"], ",".join(w["dissenting"]),
+             (w["mismatch_notes"] or [{}])[0].get("first_divergent_event")))
+
+
 CODEGEN_PROBE = r'''
 import hashlib, os, sys
 sys.path.insert(0, os.path.join(sys.argv[1], "src"))
@@ -2939,6 +3132,28 @@ def codegen_rows():
     row(digests[0] == digests[1] and len(digests[0]) == 64,
         "codegen: the law bytes and all three generated sources for the corpus are identical under PYTHONHASHSEED "
         "0 and 424242 (sha256 %s)" % digests[0][:16])
+
+
+def long_law_rows():
+    """Both compilers take time that grows with the square of one function's length, so a long law must not be one
+    function. Counted in lines, not in seconds: the same on every host."""
+    from orlog.lower import Lowered
+
+    def longest(module, runtime, n):
+        lines = ["§1 Let a be 1."] + ["§%d Say \"line \" followed by a followed by \".\"." % k for k in range(2, n + 1)]
+        src = module.generate(Lowered(compile_bytes(prog(*lines))), runtime)
+        generated = src.split("ORL_CLAIM_CLAUSE", 1)[1]             # what follows the runtime
+        return max(len(f.split("\n")) for f in generated.split("\n}\n"))
+
+    def sizes(c, rs):
+        return [longest(c, ARB.C_RT, n) for n in (40, 400)] + [longest(rs, ARB.RS_RT, n) for n in (40, 400)]
+    a, b, c, d = sizes(ARB.gen_c, ARB.gen_rs)
+    row(a == b and c == d, "a law of 40 lines of output and one of 400 are built of functions of one length: at most %d "
+        "lines of C and %d of Rust" % (b, d), "" if a == b and c == d else "from %d and %d" % (a, c))
+    whole = [("main = parts(low.main)", "main = [low.main]")]
+    a, b, c, d = sizes(planted("src/orlog/gen_c.py", whole), planted("src/orlog/gen_rs.py", whole))
+    plant("a-law-is-one-function", a != b and c != d, "with the main function left whole, the longest function grows "
+          "from %d to %d lines of C and from %d to %d of Rust" % (a, b, c, d))
 
 
 def firewall_rows():
@@ -2981,6 +3196,35 @@ def py_mutant(old, new):
             raise AssertionError("a mutant's anchor occurs %d times in the generated source" % src.count(old))
         return src.replace(old, new)
     return m
+
+
+def python_files_rows():
+    """The generated Python program's files, as RUNTIME-SPEC section 1 has them for C and Rust: all are opened before the
+    run, and one that cannot be opened or written gives status 2, one line, and no receipt of a result."""
+    import subprocess
+    from orlog.lower import Lowered
+    src = ARB.gen_py.generate(Lowered(compile_bytes(prog('§1 Say "a".'))))
+
+    def ran(text, receipt, fails=False):
+        """(status, lines on stderr, the bytes of output and receipt). fails: the output takes its bytes and its closing
+        fails, as on a full disk: its descriptor is closed beneath it."""
+        with tempfile.TemporaryDirectory(prefix="orlog-files-") as tmp:
+            if fails:
+                text = text.replace(PY_CLOSE, "        __import__('os').close(self.out.fileno())\n" + PY_CLOSE)
+            with open(os.path.join(tmp, "p.py"), "wb") as fh:
+                fh.write(text.encode("utf-8"))
+            r = subprocess.run([sys.executable, "-I", "-B", "p.py", "o", receipt], cwd=tmp, capture_output=True)
+            sizes = [os.path.getsize(p) if os.path.exists(p) else None for p in (
+                os.path.join(tmp, "o"), os.path.join(tmp, receipt))]
+            return r.returncode, len(r.stderr.splitlines()), sizes
+    want = [(2, 1, [0, None]), (2, 1, [0, 0])]
+    got = [ran(src, "nowhere/r"), ran(src, "r", True)]
+    row(got == want, "the generated Python program: with a receipt that cannot be opened nothing runs, an output that "
+        "cannot be written leaves no receipt of a result, and each is status 2 and one line", str(got))
+    first = src.replace(PY_CLOSE + "\n", "", 1).replace(PY_RECEIPT + "\n", PY_RECEIPT + "\n" + PY_CLOSE + "\n", 1)
+    code, _, sizes = ran(first, "r", True)
+    plant("receipt-before-the-output", sizes[0] == 0 and (sizes[1] or 0) > 0, "with the receipt written first, a run "
+          "whose output was lost leaves a whole receipt (status %d, output and receipt %s bytes)" % (code, sizes))
 
 
 def orl_cli(*args, orl=None, court=None):
@@ -3621,6 +3865,52 @@ def chain_rows(arb, workdir, backends):
               out1[:80], out2[:80]))
 
 
+def long_text_rows():
+    """What the chain verifier and the lexer keep beside one long text. Their patterns had a repeated group, which keeps
+    some 280 bytes for each of its turns: 4 GB for an event of the longest text."""
+    import tracemalloc
+    from orlog import syntax as SYNTAX
+    size, MB = 1 << 18, 1 << 20
+    comp = compile_bytes(prog('§1 Let t be "x".', "§2 For each i from 1 to 18, do the following.",
+                              "§2.1 Set t to t followed by t."))
+    it = Interp(comp.prog, comp.an, comp.law_seal, comp.text_seal, trace=True).run()
+    trace, receipt = ("\n".join(it.trace) + "\n").encode("ascii"), it.receipt("reference")
+
+    def verify(module, data):
+        with tempfile.TemporaryDirectory(prefix="orlog-long-") as tmp:
+            paths = [os.path.join(tmp, "t.trace"), os.path.join(tmp, "t.receipt")]
+            for path, body in zip(paths, (data, receipt)):
+                with open(path, "wb") as fh:
+                    fh.write(body)
+            return module.verify(comp.law_seal, "long", "reference", *paths)
+
+    def peak(thunk):
+        tracemalloc.start()
+        try:
+            return thunk(), tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+    def seen(verifier, syntax):
+        said, a = peak(lambda: verify(verifier, trace))
+        toks, b = peak(lambda: syntax.lex('Say "%s"' % ("x" * size), 1))
+        return said.split(" ")[0], [t.kind for t in toks], a, b
+    verifier = planted("src/verify_chain.py", [])
+    said, kinds, a, b = seen(verifier, SYNTAX)
+    ok = said == "VERIFIED" and kinds == ["word", "str"] and a < 16 * MB and b < 16 * MB
+    row(ok, "memory: the chain verifier reads a trace with a text of 256 KiB, and the lexer a literal of that length, "
+        "with less than 16 MiB", "" if ok else "%s, %s, %d and %d MiB" % (said, kinds, a // MB, b // MB))
+    said, kinds, a, b = seen(
+        planted("src/verify_chain.py", [("(-|[0-9a-f]+) (", "(-|(?:[0-9a-f]{2})+) (")]),
+        planted("src/orlog/syntax.py", [('"[^"]*(?:""[^"]*)*"', '"(?:[^"]|"")*"')]))
+    plant("a-pattern-that-keeps-each-turn", a >= 16 * MB and b >= 16 * MB, "with the repeated groups back, the verifier "
+          "takes %d MiB and the lexer %d" % (a // MB, b // MB))
+    cut = trace.rindex(b" ")                    # the last event's payload, one digit short
+    half = verify(verifier, trace[:cut - 1] + trace[cut:])
+    row(half.endswith("trace line %d: its payload ends in half a byte" % it.events), "verifier: a payload that ends in "
+        "half a byte is BROKEN, at its line", half[:160])
+
+
 # DH-5: typed ledger terminals and the certificate registry. Every registry, frozen artifact and ledger
 # below is a fixture the self-test writes; none is a person's act or a real certificate.
 DH5_THM, DH5_PATH = "Nat.even_six", "fix/FIX_Statement.v"
@@ -4164,9 +4454,13 @@ def main():
     slip_rows()
     order_rows()
     firewall_rows()
+    written_list_rows(workdir, backends)
     codegen_rows()
+    long_law_rows()
     corpus_rows(arb)
     runtime_refusal_rows(arb)
+    list_text_rows()
+    chain_length_rows(workdir)
     scale_rows(arb, workdir, backends)
     court_rows(arb, workdir)
     redteam_rows(arb)
@@ -4174,12 +4468,16 @@ def main():
     e18_e22_rows(workdir)
     honesty_rows(workdir, backends)
     fpenv_rows(workdir, backends)
+    x87_rows(workdir, backends)
     isolation_rows(backends)
     independence_rows(workdir, backends)
     compat_rows()
     r8_rows(arb)
     reporting_rows(arb, workdir, backends)
     e21_rows(arb, backends)
+    long_text_rows()
+    statement_memory_rows(backends)
+    python_files_rows()
     law_plants(arb)
     backend_plants(workdir, backends)
     program_rows(workdir, backends)

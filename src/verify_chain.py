@@ -25,7 +25,8 @@ KNOWN = ["0cc0deef006a60381a23a0e869077ebae76e4ecca00696b16f2878b4b62f97ca",    
          "4accb3403d8415a2b4d8e81dda37d99ea98dbe20366a240cfd2b7faa1df268c4",
          "22d273a90da5710475ffdb2c745f19fabd69bd215390a0ec29593f5d28fd1992",
          "bd0494368f0ffb775791853f0d178c10470402a5b7e642b1ba75969e4dfb6ad9"]
-TRACE_LINE = re.compile(rb"(0|[1-9][0-9]*) ([AEPQSCMR]) (0|[1-9][0-9]*) (-|(?:[0-9a-f]{2})+) ([0-9a-f]{64})")
+# the payload is one class repeated: a repeated group (its two digits) kept some 280 bytes of memory for each turn
+TRACE_LINE = re.compile(rb"(0|[1-9][0-9]*) ([AEPQSCMR]) (0|[1-9][0-9]*) (-|[0-9a-f]+) ([0-9a-f]{64})")
 NAME = re.compile(r"[a-z0-9]+")
 RUN = re.compile(r"[A-Za-z0-9_.-]+")
 HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -43,6 +44,8 @@ def chain(law, data):
         if m is None:
             raise ValueError("trace line %d is not '<events> <kind> <clause> <payload hex or -> <head hex>'" % i)
         ev, kind, clause, payload, written = m.groups()
+        if payload != b"-" and len(payload) % 2:
+            raise ValueError("trace line %d: its payload ends in half a byte" % i)
         if int(ev) != i:
             raise ValueError("trace line %d counts event %s" % (i, ev.decode("ascii")))
         c = int(clause)
