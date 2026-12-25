@@ -49,6 +49,9 @@ clauses whose labels extend it by one part. Clause ids are 1, 2, … in document
 | word | `[A-Za-z][A-Za-z0-9_]*` |
 | op | `<=` `>=` `!=` `-` `+` `*` `/` `(` `)` `,` `;` `:` `<` `>` `=` `'` |
 
+A text has no escapes but `""`: `\n` in one is a backslash and an n, and is recorded as a NO-ESCAPE note, as `\t` is. That
+is a compile note; it is not in the law.
+
 **Case.** Keywords match case-insensitively; identifiers are case-sensitive.
 
 **Reserved words.** These cannot be identifiers:
@@ -132,6 +135,13 @@ phrase  := "sum of" sum "and" sum | "product of" sum "and" sum | "quotient of" s
 - **`the`.** It is a filler before an identifier only when the next word is not reserved.
 - **List literals.** In a list literal, `,` and `and` continue the list only when the next token can begin an
   expression.
+- **Read back.** A phrase or a conversion beside an operator takes what this grammar gives it, where a reader may expect
+  more or less: `the absolute value of 3 minus 10` is -7. Such a clause is recorded as a READ-AS note, with parentheses
+  around what was taken together: `(the absolute value of 3) minus 10`. That is a compile note; it is not in the law.
+  A conversion inside a minus, a negation or an absolute value is not noted for that alone, since the other order gives
+  the same but for the sign of a zero and at the edge of a type: for the Int 0, `-x as a float` is -0.0. Nor is a
+  conversion to Fix or Float behind an operand that is converted to the same: in `x as a float divided by y as a float`
+  the other reading is TYPE (§11 item 43).
 
 ## 5. Types and static semantics
 
@@ -141,7 +151,12 @@ The types come from these rules:
 - **Literals.** An integer literal is Int (above 2^63−1 is `LITERAL-RANGE`). A decimal literal is Fix by default and
   Float after `Decimals are floats`.
   - Fix stores the nearest raw value, ties to even. Float stores the nearest binary64, ties to even.
+  - A decimal so small that 0.0 is stored, such as the Fix `0.0000000001`, is recorded as a STORED-AS-ZERO note.
   - An inexact literal is recorded as a LITERAL-ROUNDED note. That is a compile note; it is not in the law.
+  - A comma never groups digits, and a hyphen between numbers subtracts: in a list, `1,000` is the two items 1 and 0, and
+    `2026-12-24` is 1990. A number whose digits commas group in threes, with a fraction or without, and a date with its
+    year first or last and two digits each for its month and its day (`24-12-2026`, not `1-2-2026`) are recorded as a
+    NUMERAL-READ-APART note, a compile note too.
 - **Promotion.** An Int is promoted (a counted operation, §7) wherever it meets Fix or Float:
   - as one operand of `+ - * / max min`, a comparison, `=` or `!=`;
   - as a value stored into a Fix or Float variable, list item or append;
@@ -756,6 +771,11 @@ REPAIR, NOTE or REFUSE:
 - **Repaired outside literals:** typographic variants (curly delimiters, NBSP, tab, U+2212, the hyphens U+2010 and
   U+2011, U+00D7, U+00F7, ≤ ≥ ≠, a curly apostrophe in code), NFC in free text only (§12), line terminators, the BOM,
   and trailing spaces and blank lines.
+- **Noted, the bytes kept:** in a text literal, a joiner, text that is not in NFC, a blank other than U+0020
+  (SPACE-IN-LITERAL), and a character that shows nothing of its own, such as a variation selector
+  (INVISIBLE-IN-LITERAL); in free text, a joiner.
+- **Repaired, and noted too:** a U+201C that closes a literal another U+201C opened, as in a quotation inside curly
+  quotes (§12 reads it so): LEFT-QUOTE-CLOSES.
 - **Refused:** bytes that are not UTF-8, bidi controls, invisible characters in code, non-ASCII letters in code, and
   ambiguous dashes.
 - The door is meant to be a retraction, canonical text passing through unchanged. That is DECLARED: the self-test
