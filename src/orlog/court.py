@@ -123,6 +123,12 @@ def grounding_admissible(channel):
     return channel not in ("computation", "agreement")
 
 
+def cited_theorem(oracle):
+    """The theorem a claim's channel cites, or None: a citation or a certificate grounds it only through that (R9)."""
+    return oracle[1] if oracle[0] == "theorem" else (
+        oracle[2] if oracle[0] == "certificate" and len(oracle) > 2 else None)
+
+
 def lfp(universe, step):
     x = set()
     while True:
@@ -456,6 +462,11 @@ def terminal(e, cited, certs, registry):
     return g, "certificate of \"%s\", ledger lines %d and %d, registry record %s" % (thm, e["_line"], c["_line"], rid)
 
 
+class Ledger(list):
+    """A ledger's lines as they were read, and the sha256 of the bytes they were read from (None: there was no file)."""
+    sha256 = None
+
+
 def read_ledger(path):
     """The ledger, read whole or not at all (DH-1, a draft): every line one JSON object of a known shape ending in its
     newline, no blank line, a theorem's name in canonical form (refused, never normalized), and no two lines of one
@@ -463,12 +474,13 @@ def read_ledger(path):
     its statement sha256 and theorem name, as DH-1 (a) foresaw). A claim line's ground and a certificate line have
     their shapes (DH-5). Several claims citing one theorem are not duplicates: citations live in the
     program, not in the ledger."""
-    entries = []
+    entries = Ledger()
     try:
         with open(path, "rb") as fh:
             data = fh.read()
     except FileNotFoundError:
         return entries
+    entries.sha256 = hashlib.sha256(data).hexdigest()
     lines = data.split(b"\n")
     last = lines.pop()              # what follows the last newline: nothing, in a ledger written whole
     if last:
@@ -657,6 +669,13 @@ def claim_seals(comp):
     return {site.stmt.id: claim_seal(comp.law_seal, site.stmt.id, law_stmt(site.stmt)) for site in comp.an.claims}
 
 
+def claim_labels(comp):
+    """claim id -> the label the court prints of it: its clause's, and #id where the clause holds several claims."""
+    clauses = [site.id for site in comp.an.claims]
+    return {site.stmt.id: "§" + site.label + ("" if clauses.count(site.id) == 1 else "#%d" % site.stmt.id)
+            for site in comp.an.claims}
+
+
 def premise_closure(k, prem):
     """Every claim k's declared premises reach, k itself included."""
     seen, todo = {k}, [k]
@@ -708,11 +727,10 @@ def panel(comp, witness, ref_receipt_lines, ledger=(), r8=True, registry=None, r
     slices = slice_claims(comp)             # R10 (DH-6): what each condition can depend on, and what is undeclared
     kind_words = {"constant": "a constant", "rule definition": "a rule definition"}
 
-    rows, base, prem, label, kinds = {}, {}, {}, {}, {}
+    rows, base, prem, label, kinds = {}, {}, {}, claim_labels(comp), {}
     for site in an.claims:
         s = site.stmt
         k = s.id
-        label[k] = "§" + site.label + ("" if sum(1 for x in an.claims if x.id == site.id) == 1 else "#%d" % k)
         r = recs.get(k, {"evals": 0, "trues": 0, "cost": 0, "ref": 0, "ref_cost": 0})
         o = s.oracle
         row = {"claim": k, "clause": label[k], "text": site.text}
@@ -757,7 +775,7 @@ def panel(comp, witness, ref_receipt_lines, ledger=(), r8=True, registry=None, r
                 row["cost_reading"] = "CHEAPER (at most 1/2 of the clause's counted ops, this input)"
             else:
                 row["cost_reading"] = "NOT CHEAPER (above 1/2 of the clause's counted ops, this input)"
-        cited = o[1] if o[0] == "theorem" else (o[2] if o[0] == "certificate" and len(o) > 2 else None)
+        cited = cited_theorem(o)
         if cited is not None:
             row["theorem"] = ("ratified by name, ledger line %d (grounds nothing alone)" % theorems[cited]["_line"]
                               if cited in theorems else "cited, not ratified")
@@ -859,10 +877,12 @@ def panel(comp, witness, ref_receipt_lines, ledger=(), r8=True, registry=None, r
     return {"rules": COURT_RULES, "rows": out, "summary": summary, "graphs": graphs}
 
 
-def court_artifact(comp, p, registry=None):
-    # the registry read is named by its sha256 (None: none was read): a certificate's grounding rests on it (DH-5)
+def court_artifact(comp, p, registry=None, ledger=None):
+    # the registry and the ledger read are named by their sha256 (None: none was read): every grounding rests on the
+    # ledger, and a certificate's on the registry too (DH-5)
     body = {"data": p, "provenance": {"law_seal": comp.law_seal, "text_seal": comp.text_seal,
-                                      "registry_sha256": registry["sha256"] if registry else None},
+                                      "registry_sha256": registry["sha256"] if registry else None,
+                                      "ledger_sha256": getattr(ledger, "sha256", None)},
             "claim_class": "orlog_court_standing_under_declared_rules_only",
             "validity_scope": {"certifies": ["standing computed by the declared rules from this run's receipts, the "
                                              "ledger and the certificate registry as read"],

@@ -501,16 +501,72 @@ def reading_note_rows():
         plant(name, got != want and len(got) == left, "under the plant the notes are %s, so the row fails" % got)
 
 
+def label_rows(workdir):
+    """ratify finds a claim by the label that the court prints: §02 is §2 (SPEC §12, E20)."""
+    wd = os.path.join(workdir, "label")
+    os.makedirs(wd, exist_ok=True)
+    src = os.path.join(wd, "law.orl")
+    with open(src, "wb") as fh:
+        fh.write(prog("§01 Let x be 1.", "§02 If true, do the following.", "§02.01 We claim that x is positive."))
+
+    def ratified(orl=None):
+        out = {}
+        for k, label in enumerate(("§02.01", "2.1", "§2.01", "§3")):
+            led = os.path.join(wd, "%d.jsonl" % k)
+            if os.path.exists(led):
+                os.remove(led)
+            out[label] = orl_cli("ratify", src, "--claim", label, "--note", FIXTURE, "--ledger", led, orl=orl)[0]
+        return out
+    want = {"§02.01": 0, "2.1": 0, "§2.01": 0, "§3": 1}
+    got = ratified()
+    row(got == want, "orl.py ratify finds a claim by the label the court prints, §02.01, and by 2.1, which is the same "
+        "clause; for a label with no claim it writes nothing and exits 1", "" if got == want else str(got))
+    raw = planted("orl.py", [(".get(numbers(a.claim or \"\"))", ".get((a.claim or \"\").lstrip(\"§\"))")])
+    got = ratified(raw)
+    plant("ratify-reads-a-label-as-letters", got != want, "under the plant §02.01, as the court prints it, exits %s, so "
+          "the row fails" % got["§02.01"])
+    # a claim that is part of another statement: alone in its clause, and beside a second one
+    within = os.path.join(wd, "within.orl")
+    with open(within, "wb") as fh:
+        fh.write(prog("§1 Let x be 1.", "§2 If true, we claim that x is odd, by the owner.",
+                      "§03 If true, we claim that x is 1, by the owner; otherwise, we claim that x is 2, by the owner.",
+                      "§4 We claim that x is positive, by the owner."))
+
+    def as_printed(orl=None):
+        lines = orl_cli("court", within, "--backends", "python", "--workdir", wd)[1].splitlines()
+        labels = [l.split("  ")[0] for l in lines if re.match(r"§[0-9.#]+  ", l)]
+        told = []
+        for k, label in enumerate(labels + ["§3"]):
+            led = os.path.join(wd, "within.jsonl")
+            if os.path.exists(led):
+                os.remove(led)
+            code, out = orl_cli("ratify", within, "--claim", label, "--note", FIXTURE, "--ledger", led, orl=orl)
+            told.append((label, code, out.startswith("ratified claim %d " % k)))
+        return told
+    want = [("§2", 0, True), ("§03#1", 0, True), ("§03#2", 0, True), ("§4", 0, True), ("§3", 1, False)]
+    got = as_printed()
+    row(got == want, "orl.py ratify takes each label that orl.py court prints, of a claim inside another statement too, "
+        "and names the claim it stood before; a clause that holds two is not one of them", "" if got == want else str(got))
+    got = as_printed(planted("orl.py", [("for k, label in claim_labels(comp).items()}", "for k, label in "
+                                         "claim_labels(comp).items() if type(comp.prog.by_label.get(numbers(label), "
+                                         "comp.prog.clauses[0]).stmt).__name__ == \"Claim\"}")]))
+    plant("ratify-finds-only-a-clause-that-is-a-claim", [c for _, c, _ in got] == [1, 1, 1, 0, 1], "as it was before: %s"
+          % got)
+
+
 def heard_rows(workdir, backends):
     """A law that is not what its text looks like says so where it is run, not only to a person who asks orl.py check."""
     texts = [("no-clause", "Title: Collatz. §1 Let n be 27. §2 Say n.\n".encode("utf-8"), ["NO-CLAUSE"]),
              ("nested", NESTED, ["LEFT-QUOTE-CLOSES at line 1, column 13", "LEFT-QUOTE-CLOSES at line 2, column 18"]),
              ("thousand", prog("§1 Say the list 1,000 and 0.1."), ["NUMERAL-READ-APART at §1: 1,000"]),
+             ("hearts", prog('§1 Say "%s".' % ("\u2764\ufe0f" * 11), "§2 Say the list 1,000 and 2."),
+              ["INVISIBLE-IN-LITERAL at line 1, column %d: " % c for c in (10, 12, 14)] + [
+                  "NUMERAL-READ-APART at §2: 1,000", "and 8 INVISIBLE-IN-LITERAL more: orl.py check prints each"]),
              ("plain", prog("Note: caf\u200de", "§1 Say 0.1."), [])]
     wd = os.path.join(workdir, "heard")
     os.makedirs(wd, exist_ok=True)
 
-    def wrong(orl=None):
+    def wrong(orl=None, texts=texts):
         out = []
         for name, raw, want in texts:
             path = os.path.join(wd, name + ".orl")
@@ -520,18 +576,27 @@ def heard_rows(workdir, backends):
                 code, said = orl_cli(cmd, path, "--backends", backends[0], "--workdir", wd, orl=orl)
                 lines = said.splitlines()
                 got = [k for k, l in enumerate(lines) if l.startswith("    NOTE ")]
-                if code != 0 or got != list(range(1, 1 + len(want))) or not all(
+                first = 1 if cmd == "run" else 2        # after the run's own line; court has the integrity in a second
+                if code != 0 or got != list(range(first, first + len(want))) or not all(
                         lines[k].startswith("    NOTE " + x) for k, x in zip(got, want)):
                     out.append("%s %s: exit %s, %s" % (cmd, name, code, [l[:60] for l in lines[:4]]))
         return out
     bad = wrong()
-    row(not bad, "orl.py run and court say, right after the run's own line, that a text has no clause, that a quotation "
-        "inside curly quotes ended a text, and that 1,000 was read as two items; of a joiner in a Note and of a rounded "
-        "decimal they say nothing (check does)", "; ".join(bad))
-    silent = planted("orl.py", [("    for s in said[:10]:\n", "    for s in ():\n")])
+    row(not bad, "orl.py run and court say, right after the run's status and integrity, that a text has no clause, that a "
+        "quotation inside curly quotes ended a text, and that 1,000 was read as two items, behind eleven emoji too, of "
+        "which they say three and count eight; of a joiner in a Note and of a rounded decimal they say nothing (check "
+        "does)", "; ".join(bad))
+    silent = planted("orl.py", [("        if seen[kind] <= 3:\n", "        if False:\n")])
     bad = wrong(silent)
-    plant("run-silent-on-what-check-notes", len(bad) == 6, "under the plant %d of 8 runs say nothing: %s" % (
+    plant("run-silent-on-what-check-notes", len(bad) == 8, "under the plant %d of 10 runs say nothing: %s" % (
         len(bad), "; ".join(b[:70] for b in bad[:2])))
+    for name, old, new in (("ten-emoji-hide-a-number", "if seen[kind] <= 3:", "if sum(seen.values()) <= 10:"),
+                           ("the-rest-uncounted", "    if more:\n", "    if False:\n")):
+        bad = wrong(planted("orl.py", [(old, new)]), texts[3:4])
+        plant(name, len(bad) == 2, "; ".join(bad)[:240])
+    integrity = '    print("integrity %s" % p["summary"]["integrity"])\n'
+    bad = wrong(planted("orl.py", [(integrity + "    say_notes(comp)\n", "    say_notes(comp)\n" + integrity)]))
+    plant("notes-before-the-integrity", len(bad) == 4, "with the notes put before the court's integrity: " + bad[0][:150])
 
 
 # ------------------------------------------------------------------ rules that every other test would miss
@@ -2615,6 +2680,110 @@ def order_misses():
     return bad
 
 
+def run_words_rows(workdir, backends):
+    """What orl.py run tells a person whose law is refused: the reason, and at run time the clause by its label. The
+    number in a run's status is the receipt's own count of clauses, and is easily taken for a label."""
+    laws = {"reserved": (prog("§1 Say 1.", "§2 Let power be 5."), "reserved           REFUSED SYNTAX at line 2\n"
+                         "    expected a name, read 'power', a word of the language itself\n"),
+            "label": (prog("§1 If true, do the following.", "§1.1 Say 7 divided by 2.", "§2 Say 1."),
+                      "    refused at §1.1, line 2: Say 7 divided by 2.\n"),
+            "blank": (b"\n\n" + prog("§1 Say 7 divided by 2."), "    refused at §1, line 3: Say 7 divided by 2.\n")}
+
+    def missed(orl=None):
+        out = []
+        for name, (raw, want) in laws.items():
+            path = os.path.join(workdir, name + ".orl")
+            with open(path, "wb") as fh:
+                fh.write(raw)
+            code, said = orl_cli("run", path, "--backends", backends[0], "--workdir", workdir, orl=orl)
+            if want not in said or code != (name == "reserved"):
+                out.append("%s: %s %r" % (name, code, said))
+        return out
+    row(not missed(), "orl.py run: a refused text prints its reason, and a run refused at clause 2 names §1.1, line 2 and "
+        "its words; blank lines at the head of the file are counted", "; ".join(missed())[:400])
+    silent = planted("orl.py", [('            print("    " + w["refusal"]["message"])\n', ""),
+                                ('        if ref.status.startswith("REFUSED "):', "        if False:")])
+    plant("run-says-code-and-number-only", len(missed(silent)) == 3, "as it was before, neither is said: " +
+          "; ".join(missed(silent))[:240])
+
+    noted = {"quote": (b"\n" + prog("§1 Say “a “b” c”.", "§2 Say “a “b” c”."),
+                       "LEFT-QUOTE-CLOSES at line 2, column 11: "),
+             "read": (b"\n" + prog("§1 Let n be the absolute value of 3 minus 5.",
+                                   "§2 Say 7 divided by n rounded to an integer."),
+                      "READ-AS at §2: Say 7 divided by n rounded to an integer. read as Say 7 divided by (n rounded")}
+
+    def unsaid(orl=None):
+        out = []
+        for name, (raw, want) in noted.items():
+            path = os.path.join(workdir, name + ".orl")
+            with open(path, "wb") as fh:
+                fh.write(raw)
+            for cmd in ("run", "court", "check"):
+                code, said = orl_cli(cmd, path, *(() if cmd == "check" else (
+                    "--backends", backends[0], "--workdir", workdir)), orl=orl)
+                notes = [x[9:] for x in said.splitlines() if x.startswith("    NOTE ")]
+                ok = not notes if (name, cmd) == ("quote", "check") else len(notes) == 1 and notes[0].startswith(want)
+                if code != 1 or not ok or cmd != "run" and "REFUSED %s\n" % compile_bytes(raw).error not in said:
+                    out.append("%s %s: %s %s" % (cmd, name, code, said[:60] if ok else notes))
+        return out
+    bad = unsaid()
+    row(not bad, "orl.py run, court and check: under a refusal stands what was noted of the refused line, a quotation "
+        "that closed a text and how a sentence was read, and nothing of another line; check has said the door's part",
+        "; ".join(bad))
+    for name, away, n in (
+            ("a-refusal-without-its-notes", [
+                ("            say_notes(comp)\n            worst", "            worst"),
+                ("        say_notes(comp)\n        return 1\n    if ref", "        return 1\n    if ref")], 4),
+            ("a-refused-line-miscounted", [(" + (comp.canon.lead if comp.canon.text is not None else 0)\n", "\n")], 5)):
+        bad = unsaid(planted("orl.py", away))
+        plant(name, len(bad) == n, "%d of 6: %s" % (len(bad), "; ".join(b[:80] for b in bad[:3])))
+
+
+def help_rows():
+    """orl.py --help: the one place a newcomer can ask for the commands. It had named seven and said nothing of any."""
+    def missing(orl=None):
+        text = orl_cli("--help", orl=orl)[1]
+        # a command's lines run to the next command's or to an empty one; whether they are indented depends on Python
+        said = {cmd: re.findall(r"--[a-z-]+", lines) for cmd, lines in re.findall(
+            r"(?ms)^ *python orl\.py ([a-z-]+) (.*?)(?=^ *python orl\.py |^ *$)", text)}
+        out = []
+        for cmd in re.search(r"\{([a-z,-]+)\}", text).group(1).split(","):
+            options = set(re.findall(r"--[a-z-]+", orl_cli(cmd, "--help", orl=orl)[1])) - {"--help"}
+            out += [cmd] if cmd not in said else ["%s %s" % (cmd, o) for o in sorted(options) if o not in said[cmd]]
+        return out
+    row(not missing(), "orl.py --help: each command, with every option it takes", "; ".join(missing()))
+    bare = planted("orl.py", [("description=__doc__, ", "")])
+    plant("a-help-that-names-only", len(missing(bare)) == 7, "without the usage text: " + "; ".join(missing(bare)))
+    short = planted("orl.py", [(" [--witness DIR] [--workdir DIR]", " [--witness DIR]"),
+                               ("--claim LABEL (or --claim-id N)", "--claim-id N"),
+                               ("ratify-theorem NAME --note TEXT [--ledger PATH]", "ratify-theorem NAME --note TEXT")])
+    plant("a-help-without-an-option", missing(short) == ["run --workdir", "ratify --claim", "ratify-theorem --ledger"],
+          "each taken out where another command, or a longer name, still has it: " + "; ".join(missing(short)))
+
+
+def console_rows(workdir):
+    """orl.py where the console lacks a letter, as an output sent to a file does on Windows without PYTHONUTF8."""
+    import io
+    path = os.path.join(workdir, "letters.orl")
+    with open(path, "wb") as fh:
+        fh.write(prog('§1 Say "Ørlǫg" followed by 7 divided by 2.'))
+
+    def second_line(orl):
+        out = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
+        try:
+            with contextlib.redirect_stdout(out):
+                orl.main(["run", path, "--backends", "python", "--workdir", workdir])
+        except UnicodeEncodeError:
+            return "UnicodeEncodeError"
+        out.flush()
+        return out.buffer.getvalue().decode("ascii").splitlines()[1]
+    want = '    refused at \\xa71, line 1: Say "\\xd8rl\\u01ebg" followed by 7 divided by 2.'
+    got = second_line(ORL)
+    row(got == want, "orl.py: a letter the console lacks is printed by its number, and ends no command", got)
+    strict = second_line(planted("orl.py", [('sys.stdout.reconfigure(errors="backslashreplace")', "pass")]))
+    plant("a-strict-console", strict == "UnicodeEncodeError", "without that the command ends in " + strict)
+
+
 def order_rows():
     bad = order_misses()
     row(not bad, "spec: within a statement, written order, post-order (SPEC §13): %d texts of two faults each report "
@@ -3310,6 +3479,73 @@ def orl_cli(*args, orl=None, court=None):
     finally:
         m.panel, m.read_ledger, m.LedgerBroken, m.ReceiptBroken = saved
     return code, buf.getvalue()
+
+
+def closed_pipe_rows(workdir):
+    """A reader that stops reading what orl.py prints, as `| head` does: one line on stderr and status 1, at a command's
+    end and in its middle, never a traceback."""
+    import subprocess
+    law = os.path.join(workdir, "piped.orl")
+    with open(law, "wb") as fh:
+        fh.write(prog("§1 For each i from 1 to 3000, do the following.", "§1.1 Say i."))
+    env = dict(os.environ, PYTHONUTF8="1", PYTHONPATH=os.path.join(ROOT, "src"))
+
+    def ran(orl, *args):
+        r, w = os.pipe()
+        os.close(r)                     # nobody reads, from the start
+        try:
+            p = subprocess.run([sys.executable, "-B", orl] + list(args), stdout=w, stderr=subprocess.PIPE, env=env)
+        finally:
+            os.close(w)
+        return p.returncode, len(p.stderr.splitlines())
+    work = os.path.join(workdir, "piped")
+    commands = [("check", law), ("run", law, "--backends", "python", "--show", "--workdir", work), ("--help",)]
+    got = [ran(os.path.join(ROOT, "orl.py"), *c) for c in commands]
+    row(got == [(1, 1)] * 3, "orl.py: a reader that stops reading gets one line on stderr and status 1, never a traceback",
+        "(status, lines on stderr) of check, of run --show and of --help: %s" % got)
+    with open(os.path.join(ROOT, "orl.py"), encoding="utf-8") as fh:
+        text = fh.read()
+    head, end = text.split('if __name__ == "__main__":\n')
+    old = os.path.join(workdir, "orl-piped.py")
+    with open(old, "wb") as fh:
+        fh.write((head + 'if __name__ == "__main__":\n    sys.exit(main())\n').encode("utf-8"))
+    got = [ran(old, *c) for c in commands]
+    plant("a-closed-pipe-not-caught", all(n > 1 for _, n in got), "with main called alone, the same commands leave %s "
+          "(status, lines on stderr)" % got)
+
+
+def no_output_rows(workdir):
+    """orl.py started where there is no output stream, as pythonw or a service starts it (sys.stdout is None): what it
+    prints goes nowhere; its work and its status are the same."""
+    import subprocess
+    law, bad, led = (os.path.join(workdir, "unheard" + s) for s in (".orl", "-refused.orl", "-ledger.jsonl"))
+    for path, text in ((law, prog("§1 We claim that 1 equals 1, by the owner.")), (bad, prog("§1 Say x."))):
+        with open(path, "wb") as fh:
+            fh.write(text)
+    env = dict(os.environ, PYTHONUTF8="1", PYTHONPATH=os.path.join(ROOT, "src"))
+    start = "import runpy, sys; sys.argv = sys.argv[1:]; sys.stdout = None; runpy.run_path(sys.argv[0], run_name='__main__')"
+    commands = [["check", law], ["check", bad], ["ratify", law, "--claim", "1", "--note", FIXTURE, "--ledger", led],
+                ["run", law, "--show", "--backends", "python", "--workdir", os.path.join(workdir, "unheard")]]
+
+    def ended(orl):
+        if os.path.exists(led):
+            os.remove(led)
+        got = [subprocess.run([sys.executable, "-B", "-c", start, orl] + c, capture_output=True, env=env).returncode
+               for c in commands]
+        return got, os.path.exists(led)
+    got = ended(os.path.join(ROOT, "orl.py"))
+    ok = got == ([0, 1, 0, 0], True)
+    row(ok, "orl.py: started without an output stream, check, ratify and run --show end with the status they have with "
+        "one, and the ledger line is written", "" if ok else str(got))
+    with open(os.path.join(ROOT, "orl.py"), encoding="utf-8") as fh:
+        text = fh.read()
+    there = "    if sys.stdout is None:"
+    old = os.path.join(workdir, "orl-unheard.py")
+    with open(old, "wb") as fh:
+        fh.write(text.replace(there, "    if False:").encode("utf-8"))
+    got = ended(old)
+    plant("an-output-stream-taken-for-granted", text.count(there) == 1 and got == ([1, 1, 1, 1], True), "without the two "
+          "lines the commands end %s, the ledger line written all the same: %s" % got)
 
 
 def all_ratified(comp):
@@ -4378,6 +4614,23 @@ def dh5_rows(arb, workdir, backends):
     c2, o2 = orl_cli("ratify", src, "--claim", "§2", "--note", FIXTURE, "--ground", "certificate", "--certificate",
                      "%s:%s" % (rec["statement_sha256"], DH5_THM), "--ledger", led)
     c3, o3 = orl_cli("ratify", src, "--claim", "§3", "--note", FIXTURE, "--ground", "certificate", "--ledger", led)
+
+    def without_its_certificate(orl=None):
+        """The same ratification into a ledger that holds no certificate line: a wrong digit in the sha256 reads so."""
+        alone = os.path.join(home, "e2e-alone.jsonl")
+        if os.path.exists(alone):
+            os.remove(alone)
+        return orl_cli("ratify", src, "--claim", "§2", "--note", FIXTURE, "--ground", "certificate", "--certificate",
+                       "%s:%s" % (rec["statement_sha256"], DH5_THM), "--ledger", alone, orl=orl)
+    until = "it grounds nothing until the ledger holds a certificate line of that statement and theorem (R9)"
+    c5, o5 = without_its_certificate()
+    row(c5 == 0 and until in o5 and "grounds nothing" not in o2, "orl.py ratify (DH-5): a ground naming a certificate that "
+        "the ledger holds no line of is written, and the answer says that it grounds nothing until there is one; where "
+        "there is one it does not", "" if c5 == 0 and until in o5 else "%s | %s" % (o5.strip(), o2.strip()))
+    _, o5 = without_its_certificate(planted("orl.py", [("    if \"certificate\" in entry and not certificate_held(",
+                                                        "    if False and not certificate_held(")]))
+    plant("ratify-silent-on-a-missing-certificate", "grounds nothing" not in o5, "without the check the answer is: "
+          + o5.strip())
     art = os.path.join(home, "e2e-court.json")
 
     def court_names_registry(orl=None):
@@ -4400,8 +4653,8 @@ def dh5_rows(arb, workdir, backends):
         "names it, a ground the ledger would refuse writes nothing, and orl.py court reads §2 GROUNDED by certificate, "
         "its artifact naming the registry read by its sha256",
         "" if ok else "%s %s %s %s %s | %s" % (c1, c2, c3, c4, named, o4[-300:]))
-    _, _, named = court_names_registry(planted("orl.py", [("court_artifact(comp, p, registry)",
-                                                          "court_artifact(comp, p)")]))
+    _, _, named = court_names_registry(planted("orl.py", [("court_artifact(comp, p, registry, ledger)",
+                                                          "court_artifact(comp, p, None, ledger)")]))
     plant("artifact-names-no-registry", not named, "an artifact written without the registry names none, so the row "
           "fails")
     lax_orl = planted("orl.py", [("    why = ground_shape(entry)", "    why = None")])
@@ -5045,8 +5298,8 @@ def arbiter_fault_rows(workdir, backends):
     needed = planted(ARBITER_PY, [("            except OSError as e:                # no memory",
                                    "            except ZeroDivisionError as e:      # no memory")])
     ok, told = unverified(arbiter=needed.Arbiter)
-    plant("verifier-start-unguarded", not ok and "TRACEBACK OSError" in told, "without the guard the verdict of the "
-          "programs that ran is lost in a traceback: " + told.split(" | ")[-1])
+    plant("verifier-start-unguarded", not ok and "cannot use a file" in told, "without the guard the verdict of the "
+          "programs that ran is lost, as over a file that is not there: " + told.split(" | ")[-1])
     silent = planted(ARBITER_PY, [('                stopped.append("chain verifier")\n', "")])
     ok, told = unverified(arbiter=silent.Arbiter)
     plant("run-silent-over-an-unverified-chain", not ok, "without it in the run's stops, 'run' agrees and exits 0 over "
@@ -5289,6 +5542,290 @@ def arbiter_fault_rows(workdir, backends):
         ok, told = said_ok(planted("orl.py", [(old, new)]))
         plant(name, not ok, "under the plant: " + told)
 
+    # 13. a run that agrees while its chain is broken: agreement does not look at the trace, and the court refuses it
+    chains = {"never written": spoilt(('self.trace = open(argv[3], "wb") if len(argv) > 3 else None',
+                                       "self.trace = None")),
+              "one byte wrong": spoilt((PY_CLOSE, PY_CLOSE + "\n        d = open(_sys.argv[3], 'rb').read()\n        "
+                                                            "open(_sys.argv[3], 'wb').write(d[:-2] + b'x\\n')"))}
+
+    def broken_ok(orl=None):
+        got = {k: (cli("run", held_law, orl=orl, mutate=m)[1], cli("court", held_law, orl=orl, mutate=m)[1])
+               for k, m in chains.items()}
+        return all("agree [python]" in r and "\n    CHAIN BROKEN python " in r and c.startswith("RECEIPT-BROKEN")
+                   for r, c in got.values()), got["never written"][0].strip()
+    ok, told = broken_ok()
+    row(ok, "orl.py run: where the bytes agree and the verifier finds a trace missing or wrong, the run says CHAIN "
+        "BROKEN for that backend, whose receipt orl.py court then refuses", "" if ok else told)
+    ok, told = broken_ok(planted("orl.py", [('            if not x.startswith("VERIFIED "):\n', "            if False:\n")]))
+    plant("run-silent-over-a-broken-chain", not ok, "without the line 'run' prints only: " + told)
+
+
+def command_rows(workdir):
+    """orl.py at its command line: what it refuses, what it writes into a ledger, what it prints of a claim. Every
+    ratification here is a fixture. The runs use the Python backend alone, so no compiler is needed."""
+    import io
+    import shutil
+    home = os.path.join(workdir, "commands")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    run_opts = ("--backends", "python", "--workdir", os.path.join(home, "wd"))
+
+    def put(name, *lines):
+        path = os.path.join(home, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(prog(*lines))
+        return path
+
+    def said(*args, orl=None):
+        """(the exit status, what was printed, what argparse wrote to stderr) of one command in this process."""
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, out = orl_cli(*args, orl=orl)
+        return code, out, err.getvalue()
+
+    def fresh(name):
+        path = os.path.join(home, name)
+        if os.path.exists(path):
+            os.remove(path)
+        return path
+    note = ("--note", FIXTURE)
+    owner = put("owner.orl", "§1 Let x be 1.", "§2 We claim that x is positive, by the owner, given §1.",
+                "§3 We claim that x equals 1, by the owner, given §1.")
+
+    # 1. ratify names one claim, and says which
+    def one_claim(orl=None):
+        led = fresh("one.jsonl")
+        both = said("ratify", owner, "--claim", "2", "--claim-id", "1", *note, "--ledger", led, orl=orl)
+        wrote = os.path.exists(led)
+        by_id = said("ratify", owner, "--claim-id", "1", *note, "--ledger", fresh("one.jsonl"), orl=orl)
+        return both[0] == 2 and not wrote and by_id[0] == 0 and ", §3, as testimony" in by_id[1], "%s %s | %s" % (
+            both[0], both[1].strip(), by_id[1].strip())
+    ok, told = one_claim()
+    row(ok, "orl.py ratify: --claim and --claim-id together are refused and nothing is written, and what was ratified is "
+        "named by its clause as well as its number", "" if ok else told)
+    ok, told = one_claim(planted("orl.py", [("    which = p.add_mutually_exclusive_group()\n", "    which = p\n")]))
+    plant("ratify-takes-two-claims", not ok, "with both taken, the number wins without a word: " + told.split(" |")[0])
+
+    # and says how the law is read, where that may not be how it looks to the person who signs
+    looks = put("looks.orl", "§1 Let x be 3.",
+                "§2 We claim that the absolute value of x minus 10 is less than 5, by the owner, given §1.")
+
+    def warned(orl=None):
+        code, out, _ = said("ratify", looks, "--claim", "2", *note, "--ledger", fresh("looks.jsonl"), orl=orl)
+        lines = out.splitlines()
+        return code == 0 and len(lines) == 2 and lines[1].startswith("    NOTE READ-AS at §2: ") and (
+            "read as We claim that (the absolute value of x) minus 10 is less than 5, by" in lines[1]), out.strip()
+    ok, told = warned()
+    row(ok, "orl.py ratify: under the line that it wrote stand the notes that run and court print, so a person who "
+        "signs 'the absolute value of x minus 10' is told which value that is", "" if ok else told)
+    ok, told = warned(planted("orl.py", [("    say_notes(comp)         # no command", "    pass  # no command")]))
+    plant("ratify-silent-on-a-reading", not ok, "without them the answer is: " + told)
+
+    # 2. a ratification that could never ground its claim: no command takes a ledger line back
+    cites = put("cites.orl", "§1 Let x be 6.", "§2 We claim that x is even, by the theorem \"Nat.a\", given §1.",
+                "§3 We claim that x is positive, by computation, given §1.")
+
+    def by_theorem(name):
+        return ("ratify", cites, "--claim", "2", "--ground", "theorem-citation", "--theorem", name) + note
+
+    def of_use(orl=None):
+        led = fresh("use.jsonl")
+        wrong = said(*by_theorem("Nat.b"), "--ledger", led, orl=orl)
+        wrote = os.path.exists(led)
+        right = said(*by_theorem("Nat.a"), "--ledger", led, orl=orl)
+        idle = said("ratify", cites, "--claim", "3", *note, "--ledger", led, orl=orl)
+        return (wrong[0] == 1 and "this claim cites \"Nat.a\"" in wrong[1] and "nothing written" in wrong[1]
+                and not wrote and right[0] == 0 and idle[0] == 0 and "it grounds nothing" in idle[1]), " | ".join(
+                    "%s %s" % (x[0], x[1].strip()) for x in (wrong, right, idle))
+    ok, told = of_use()
+    row(ok, "orl.py ratify: a ground naming another theorem than the claim cites is refused and nothing is written, so "
+        "the right one still can be; a claim of the computation channel is written as before, and the answer says that "
+        "it grounds nothing", "" if ok else told)
+    ok, told = of_use(planted("orl.py", [("    if thm is not None and thm != cited:", "    if False:")]))
+    plant("ratify-writes-another-theorem", not ok, "without the check the wrong line stands in the right one's way: "
+          + " | ".join(told.split(" | ")[:2]))
+    ok, told = of_use(planted("orl.py", [("        rest if grounding_admissible(o[0]) else", "        rest if True else")]))
+    plant("ratify-says-nothing-of-the-channel", not ok, "without its note the answer reads: " + told.split(" | ")[2])
+
+    # 3. two commands writing one ledger at once
+    def at_once(orl=None):
+        """One claim's line written twice, the first writer held between its reading and its writing until the second
+        is done, or for a second when the second cannot start: (what each was told, the lines the ledger then holds)."""
+        import threading
+        m = orl or planted("orl.py", [])
+        led, real = fresh("race.jsonl"), m.ledger_admits
+        reading, done, got = threading.Event(), threading.Event(), []
+
+        def held(path, entry):
+            why, first = real(path, entry), not reading.is_set()
+            reading.set()
+            if first:
+                done.wait(1)
+            return why
+        m.ledger_admits = held
+
+        def write():
+            got.append(m.append_ledger(led, {"kind": "claim", "claim_seal": "a" * 64, "note": FIXTURE}))
+        one = threading.Thread(target=write)
+        two = threading.Thread(target=lambda: (write(), done.set()))
+        one.start()
+        reading.wait(30)
+        two.start()
+        one.join(60)
+        two.join(60)
+        try:
+            lines = len(COURT.read_ledger(led))
+        except COURT.LedgerBroken as e:
+            lines = str(e)
+        return sorted(str(x) for x in got), lines
+    got, lines = at_once()
+    ok = lines == 1 and got == ["None", "a claim line of this identity is already ledger line 1"]
+    row(ok, "orl.py: two commands that write one claim's line into one ledger at once leave one line, and the second is "
+        "told that it is there", "" if ok else "%s; %s" % (got, lines))
+    got, lines = at_once(planted("orl.py", [("            lock_ledger(fh)\n", "            pass\n")]))
+    plant("ledger-written-without-a-lock", lines != 1, "without the lock both are told that they wrote, and the ledger "
+          "is then refused whole: %s" % lines)
+
+    # 4. the court's artifact names the ledger it read, as it names the registry
+    def names_ledger(orl=None):
+        got, shas = [], []
+        for n in ("a", "b"):
+            led, art = fresh("art-%s.jsonl" % n), fresh("art-%s.json" % n)
+            said("ratify", owner, "--claim", "2", "--note", FIXTURE + " " + n, "--ledger", led)
+            said("court", owner, "--ledger", led, "--json", art, *run_opts, orl=orl)
+            with open(led, "rb") as fh:
+                shas.append(hashlib.sha256(fh.read()).hexdigest())
+            with open(art, "rb") as fh:
+                got.append(json.loads(fh.read().decode("ascii"))["provenance"].get("ledger_sha256"))
+        return got == shas and shas[0] != shas[1]
+    row(names_ledger(), "orl.py court --json: the artifact names by its sha256 the ledger that was read, so two ledgers "
+        "that differ in a note alone give two artifacts")
+    plant("artifact-names-no-ledger", not names_ledger(planted("orl.py", [(
+        "court_artifact(comp, p, registry, ledger)", "court_artifact(comp, p, registry)")])), "without it the two "
+          "artifacts are the same bytes")
+
+    # 5. a ledger or a registry that is named and is not there
+    def says_missing(orl=None):
+        there = fresh("there.jsonl")
+        said("ratify", owner, "--claim", "2", *note, "--ledger", there)
+        gone = fresh("theer.jsonl")
+        found = said("court", owner, "--ledger", there, *run_opts, orl=orl)[1]
+        lost = said("court", owner, "--ledger", gone, "--registry", gone, *run_opts, orl=orl)[1].splitlines()
+        return "none at" not in found and lost[2:4] == ["ledger none at %s: read as an empty one" % gone,
+                                                         "registry none at %s: read as an empty one" % gone]
+    row(says_missing(), "orl.py court: a ledger or a registry named on the command line and not there is read as an "
+        "empty one, as before, and the reading says so under its first two lines")
+    plant("missing-ledger-unsaid", not says_missing(planted("orl.py", [(
+        "        if path and not os.path.exists(path):\n", "        if False:\n")])), "without the line a mistyped "
+          "ledger reads as 'this claim not ratified' and nothing more")
+
+    def ratified_where(orl=None):
+        # each ratify command into a ledger that is not there, ratify again, and a registry that is not there
+        led, bad = fresh("begun.jsonl"), []
+        for args, new in ((("ratify", owner, "--claim", "2"), True), (("ratify", owner, "--claim", "3"), False)):
+            code, out, _ = said(*args, *note, "--ledger", led, orl=orl)
+            bad += [] if code == 0 and (", in a new ledger" in out) == new else ["%s: %s" % (args[0], out.strip())]
+        code, out, _ = said("ratify-theorem", "Nat.a", *note, "--ledger", fresh("begun.jsonl"), orl=orl)
+        bad += [] if code == 0 and ", in a new ledger" in out else [out.strip()]
+        code, out, _ = said("ratify-certificate", "--record", "x", *note, "--registry", fresh("theer.json"), "--ledger",
+                            fresh("begun.jsonl"), orl=orl)
+        return bad + ([] if code == 1 and out.startswith("registry none at ") and not os.path.exists(led) else [out.strip()])
+    row(not ratified_where(), "orl.py ratify and ratify-theorem: where the ledger was not there the answer says that it is "
+        "a new one; ratify-certificate says so of a registry that is not there, and nothing is written",
+        "; ".join(ratified_where())[:300])
+    unsaid = ratified_where(planted("orl.py", [("return \"\" if os.path.exists(a.ledger or DEFAULT_LEDGER) else ",
+                                                "return \"\" if True else "), ("    if reg is None:", "    if False:"),
+                                               ('reg["records"]', '(reg or {"records": {}})["records"]')]))
+    plant("a-new-ledger-unsaid", len(unsaid) == 3, "as it was before: " + "; ".join(unsaid)[:240])
+
+    # 6. --backends takes the names there are, each once
+    def named_once(orl=None):
+        got = {}
+        for cmd in ("run", "court"):
+            for x in ("python,python", "c", "Python", "python, c99", "python,", "go"):
+                code, out, err = said(cmd, owner, "--backends", x, *run_opts[2:], orl=orl)
+                if code != 2 or out or repr(x) not in err or "python,c99,rust" not in err:
+                    got[cmd + " " + x] = "%s %s" % (code, " ".join(out.split())[-60:])
+        return not got, "; ".join("%s: %s" % kv for kv in list(got.items())[:2])
+    ok, told = named_once()
+    row(ok, "orl.py run and court: --backends takes python, c99 and rust, each once; a name given twice, one that is "
+        "none of them, a blank and an empty name are refused with the names to use, and nothing runs", "" if ok else told)
+    ok, told = named_once(planted("orl.py", [("    if len(set(names)) != len(names) or ", "    if ")]))
+    plant("backend-agrees-with-itself", not ok, "without the check: " + told)
+
+    # 7. a witness is named after its law file, so two files of one name would leave one witness
+    pair = put("a/law.orl", "§1 Say 1."), put("b/law.orl", "§1 Say 2.")
+    capital = pair[0], put("c/Law.orl", "§1 Say 2.")
+
+    def both_kept(orl=None, pair=pair):
+        wit = os.path.join(home, "witnesses")
+        shutil.rmtree(wit, ignore_errors=True)
+        code, out, _ = said("run", *pair, "--witness", wit, *run_opts, orl=orl)
+        left = os.listdir(wit) if os.path.isdir(wit) else []
+        free = said("run", *pair, *run_opts, orl=orl)[0]
+        return code == 1 and "nothing was run" in out and not left and free == 0, "exit %s, %d witness for 2 laws" % (
+            code, len(left))
+    ok, told = both_kept()
+    row(ok, "orl.py run: two law files of one name are refused with --witness before anything runs, since one witness "
+        "would replace the other; without it they run", "" if ok else told)
+    ok, told = both_kept(planted("orl.py", [("    if a.witness and len(set(", "    if False and len(set(")]))
+    plant("one-witness-replaces-another", not ok, "without the check: " + told)
+    real, os.path.normcase = os.path.normcase, str.lower        # as Windows has it, so that every host runs this
+    try:
+        ok, told = both_kept(pair=capital)
+        plain = both_kept(planted("orl.py", [("set(os.path.normcase(n) for n in names)", "set(names)")]), capital)
+    finally:
+        os.path.normcase = real
+    row(ok, "orl.py run: where capitals make no difference in a file's name, law.orl and Law.orl are such a pair too",
+        "" if ok else told)
+    plant("a-capital-taken-for-another-name", not plain[0], "with the names compared as they are written: " + plain[1])
+
+    # 8. a file that is not there, or is a folder, or cannot be written: one line that names it, never a traceback
+    gone, beyond = os.path.join(home, "gone.orl"), os.path.join(home, "no-such-folder", "x")
+    by = ("--claim", "2") + note
+    mistakes = [(("check", gone), gone), (("run", gone), gone), (("court", gone), gone), (("stamp", gone), gone),
+                (("ratify", gone) + by, gone), (("check", home), home), (("run", owner, gone) + run_opts, gone),
+                (("ratify", owner) + by + ("--ledger", home), home), (("court", owner, "--ledger", home) + run_opts, home),
+                (("ratify", owner) + by + ("--ledger", beyond), beyond), (("ratify-theorem", "Nat.a", "--ledger", beyond)
+                                                                         + note, beyond),
+                (("ratify-certificate", "--record", "r", "--registry", home) + note, home),
+                (("court", owner, "--registry", home) + run_opts, home),
+                (("court", owner, "--json", beyond) + run_opts, beyond),
+                (("run", owner, "--witness", owner) + run_opts, owner),
+                (("run", owner, "--backends", "python", "--workdir", owner), owner)]
+
+    def told_kindly(orl=None):
+        bad = []
+        for args, path in mistakes:
+            code, out, _ = said(*args, orl=orl)
+            last = (out.splitlines() or [""])[-1]
+            if code != 1 or not last.startswith("cannot use %s: " % path) or (path == gone and "ref " in out):
+                bad.append("%s %s: %s %s" % (args[0], os.path.basename(path), code, last[:60]))
+        return not bad, "%d of %d: %s" % (len(bad), len(mistakes), "; ".join(bad[:3]))
+    ok, told = told_kindly()
+    row(ok, "orl.py: %d ordinary mistakes with a file (not there, a folder, a place that cannot be written) each end in "
+        "one line that names it and exit 1, never a traceback, and a missing law file is found before any other runs" %
+        len(mistakes), "" if ok else told)
+    ok, told = told_kindly(planted("orl.py", [("    except OSError as e:                    # a file",
+                                               "    except ZeroDivisionError as e:          # a file")]))
+    plant("file-mistake-ends-in-a-traceback", not ok, "without the catch: " + told)
+
+    # 9. a claim is printed whole: cut short it can read as another claim, and a true one as a false one
+    long_claim = put("long.orl", "§1 Let first_count be 1.", "§2 Let second_count be 2.", "§3 Let third_count be 3.",
+                     "§4 We claim that first_count plus second_count plus third_count plus first_count plus second_count "
+                     "plus third_count equals 12, by computation, given §1, §2 and §3.")
+
+    def whole(orl=None):
+        out = said("court", long_claim, *run_opts, orl=orl)[1]
+        line = next((x for x in out.splitlines() if x.startswith("§4 ")), "")
+        return line.endswith(" equals 12, by computation, given §1, §2 and §3."), line[-60:]
+    ok, told = whole()
+    row(ok, "orl.py court: a claim of more than 110 characters is printed to its end", "" if ok else told)
+    ok, told = whole(planted("orl.py", [('print("%s  %s" % (r["clause"], r["text"]))',
+                                         'print("%s  %s" % (r["clause"], r["text"][:110]))')]))
+    plant("claim-printed-cut", not ok, "cut at 110 characters, with no sign of the cut, it ends: ..." + told)
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -5302,6 +5839,7 @@ def main():
     seal_rows()
     phrase_rows(arb)
     reading_note_rows()
+    label_rows(workdir)
     heard_rows(workdir, backends)
     rule_rows()
     sign_rows()
@@ -5315,6 +5853,9 @@ def main():
     tiny_rows()
     slip_rows()
     order_rows()
+    run_words_rows(workdir, backends)
+    help_rows()
+    console_rows(workdir)
     firewall_rows()
     written_list_rows(workdir, backends)
     codegen_rows()
@@ -5340,6 +5881,8 @@ def main():
     long_text_rows()
     statement_memory_rows(backends)
     python_files_rows()
+    closed_pipe_rows(workdir)
+    no_output_rows(workdir)
     law_plants(arb)
     backend_plants(workdir, backends)
     program_rows(workdir, backends)
@@ -5352,6 +5895,7 @@ def main():
     receipt_rows(arb, workdir, backends)
     chain_rows(arb, workdir, backends)
     arbiter_fault_rows(workdir, backends)
+    command_rows(workdir)
     passed = sum(1 for ok, _ in ROWS if ok)
     print("ORLOG SELFTEST %d/%d  (backends: %s)" % (passed, len(ROWS), ",".join(backends)))
     return 0 if passed == len(ROWS) else 1
