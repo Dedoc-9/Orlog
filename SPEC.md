@@ -472,8 +472,11 @@ changed to meet the reading, rather than the reading chosen to meet the implemen
 - *Added 2026-10-25, after the foundations review (`research/roadmap-debate/`):*
   - Each arbitration runs in a folder of its own, removed after it, so arbitrations sharing a work folder cannot read
     each other's files. (Two programs arbitrated at once in one folder had produced false dissents.)
-  - The reference runs under a host budget of counted operations. Past it, the run is STOPPED-BY-HOST: the law said
-    nothing, so there is no receipt, no refusal, and no agreement or dissent. A backend's run is bounded by a wall
+  - The reference runs under a host budget of counted operations. The check is made immediately before each statement
+    is run, a statement in the body of a loop, a procedure or an If included, and nowhere else. If the count is past
+    the budget there, the run is STOPPED-BY-HOST: the law said nothing, so there is no receipt, no refusal, and no
+    agreement or dissent. Between one check and the next the budget bounds nothing: one Say over a chain of rules,
+    each using the one before it twice, may hold any number of operations. A backend's run is bounded by a wall
     clock, which depends on the host and is labelled so.
 
 ## 13. Amendments v0.3 (2026-10-25), settling the twin's second round (twin/probes/EXPECTED.md)
