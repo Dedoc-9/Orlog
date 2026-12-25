@@ -601,12 +601,13 @@ def read_receipt(src, where="the reference's receipt"):
             "trace_head": got["trace-head"], "claims": claims}
 
 
-def bind_receipts(witness):
+def bind_receipts(witness, law_seal=None):
     """Every backend receipt the run kept, read by the exact grammar and accepted only if its backend, its run and its
     event-chain head match the line the stand-alone verifier (src/verify_chain.py, its own process, never imported)
     printed after recomputing the head from that backend's trace bytes. A match shows the receipt's integrity relative
     to that trace and the chain algorithm; it does not show the backend computed correctly, which stays the work of
-    agreement and the proofs (DH-2, DH-3, drafts). Returns the backends bound."""
+    agreement and the proofs (DH-2, DH-3, drafts). law_seal, when given: the law every receipt must be of. Returns the
+    backends bound."""
     chain = witness.get("chain")
     agreeing = sorted(witness.get("agreeing") or [])
     if chain is None:
@@ -632,6 +633,8 @@ def bind_receipts(witness):
         except (TypeError, KeyError, AttributeError, UnicodeEncodeError):
             raise ReceiptBroken(where, "it is not a receipt record")
         r = read_receipt(data, where)
+        if law_seal is not None and r["law_seal"] != law_seal:
+            raise ReceiptBroken(where, "it is of the law %s, not of this law %s" % (r["law_seal"][:16], law_seal[:16]))
         if r["backend"] != b or rec.get("backend") != b:
             raise ReceiptBroken(where, "it names the backend %s (its record: %s)" % (r["backend"], rec.get("backend")))
         if rec.get("run") != run:
@@ -676,7 +679,10 @@ def panel(comp, witness, ref_receipt_lines, ledger=(), r8=True, registry=None, r
     # the receipts first, by their exact grammar, each backend's bound to its chain: a torn, malformed, forged or moved
     # receipt fails closed with RECEIPT-BROKEN before anything is read (DH-2, a draft)
     rc = read_receipt(ref_receipt_lines)
-    bind_receipts(witness)
+    if rc["law_seal"] != comp.law_seal:
+        raise ReceiptBroken("the reference's receipt", "it is of the law %s, not of this law %s" % (
+            rc["law_seal"][:16], comp.law_seal[:16]))
+    bind_receipts(witness, comp.law_seal)
     agreed = witness.get("dissent_kind") == "NONE" and bool(witness.get("backends"))
     if agreed:
         names = sorted(witness.get("agreeing") or [])
@@ -762,7 +768,12 @@ def panel(comp, witness, ref_receipt_lines, ledger=(), r8=True, registry=None, r
         else:
             row["ratification"] = ("this claim ratified, ledger line %d" % e["_line"]) if e else "this claim not ratified"
             ext = False
-            if e is not None:       # R9: the line names its kind of terminal, and that kind must ground this claim
+            # the seal binds the law and the claim id; a line whose own words name others would show a person one thing
+            # and the court another
+            if e is not None and (e.get("law_seal", comp.law_seal), e.get("claim_id", k)) != (comp.law_seal, k):
+                row["ratification"] = ("this claim not ratified: ledger line %d holds its seal but names another law "
+                                       "or claim" % e["_line"])
+            elif e is not None:     # R9: the line names its kind of terminal, and that kind must ground this claim
                 kinds[k], row["ground"] = terminal(e, cited, certs, registry)
                 ext = kinds[k] is not None
         row["external_bits"] = ("none beyond the text" if o[0] in ("computation", "agreement") else
