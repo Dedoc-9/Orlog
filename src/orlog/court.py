@@ -529,7 +529,7 @@ class ReceiptBroken(Exception):
         self.where, self.why = where, why
 
 
-DEC, HEX64 = r"(?:0|[1-9][0-9]*)", r"[0-9a-f]{64}"
+DEC, HEX64 = r"(?:0|[1-9][0-9]{0,19})", r"[0-9a-f]{64}"     # a count fits in 64 bits: 20 digits at most
 RECEIPT_GRAMMAR = [         # RUNTIME-SPEC section 7, line by line in this order; then the claim lines and 'end'
     ("header", re.compile(r"orlog-receipt 0")),
     ("backend", re.compile(r"backend ([a-z0-9]+)")),

@@ -11,6 +11,7 @@ import argparse
 import contextlib
 import functools
 import hashlib
+import io
 import json
 import os
 import random
@@ -2105,8 +2106,8 @@ def isolation_rows(backends):
     def constant(*args, **kw):
         os.makedirs(shared, exist_ok=True)
         return shared
-    used, _ = run_two(constant)
-    plant("arbiter-shares-a-run-folder", len(used) == 2 and used[0] == used[1],
+    used, cwds = run_two(constant)
+    plant("arbiter-shares-a-run-folder", len(used) == 2 and not isolated(used, cwds),
           "under the plant both arbitrations ran in %s, so the row's two folders are one" % os.path.basename(shared))
 
     # DH-3: each backend in each run has its own home, cache and temp folders, none left after the run
@@ -2141,6 +2142,31 @@ def isolation_rows(backends):
         shutil.rmtree(os.path.join(wd, left), ignore_errors=True)
 
 
+def two_compilers(edits=()):
+    """A build under a clock of three seconds whose compiler, a stand-in, starts a second process and waits for it; the
+    second adds a byte to a file 120 times, one each twentieth of a second. (whether the clock ended them both, what was
+    seen): the second had begun, was not let run to its end, and adds nothing after the arbiter's answer."""
+    import time
+    module = planted(ARBITER_PY, [('cmd = ["clang"] + self.c_flags', "cmd = STAND_IN + self.c_flags")] + list(edits))
+    with tempfile.TemporaryDirectory(prefix="orlog-two-", ignore_cleanup_errors=True) as tmp:
+        beats, python = os.path.join(tmp, "beats"), [sys.executable, "-I", "-B"]
+        for name, text in (("second.py", "import time\nfor _ in range(120):\n    with open(%r, 'ab') as fh:\n"
+                                         "        fh.write(b'.')\n    time.sleep(0.05)\n" % beats),
+                           ("first.py", "import subprocess\nsubprocess.run(%r)\n" % (
+                               python + [os.path.join(tmp, "second.py")]))):
+            with open(os.path.join(tmp, name), "wb") as fh:
+                fh.write(text.encode("utf-8"))
+        module.STAND_IN = python + [os.path.join(tmp, "first.py")]
+        w = module.Arbiter(tmp, backends=("c99",), timeout=3).arbitrate(prog("§1 Say 1."), "hon-two")[1]
+        seen = []
+        for _ in range(2):
+            seen.append(os.path.getsize(beats) if os.path.exists(beats) else 0)
+            time.sleep(0.5)
+    ok = 0 < seen[0] == seen[1] < 120 and w["dissent_kind"] == "BUILD-FAILED" and "stopped after 3 s" in w[
+        "mismatch_notes"][0]["detail"]
+    return ok, "%s; %d of 120 bytes at the arbiter's answer, %d half a second later" % (w["dissent_kind"], *seen)
+
+
 def honesty_rows(workdir, backends):
     """What a run that did not finish may say: a backend that did not build, a run the host stopped, a torn ledger."""
     if "c99" in backends:
@@ -2155,6 +2181,36 @@ def honesty_rows(workdir, backends):
         row(ok, "arbiter: a backend that did not build is counted neither agreeing nor dissenting: BUILD-FAILED, every "
             "claim's integrity INCOMPLETE (did not build: c99), the sandwich VACUOUS",
             "%s %s %s %s" % (w["dissent_kind"], w["build_failed"], integ, p["summary"]["sandwich"][:40]))
+        # a compiler that works on and on: a stand-in, first on PATH, that takes three seconds and builds nothing
+        import subprocess
+        slow = os.path.join(workdir, "stand-in-slow")
+        os.makedirs(slow, exist_ok=True)
+        with open(os.path.join(slow, "slow.c"), "wb") as fh:
+            fh.write(SLOW_C)
+        subprocess.run(["clang", "slow.c", "-o", "clang.exe" if os.name == "nt" else "clang"], cwd=slow,
+                       capture_output=True)
+
+        def slow_build(arbiter_cls):
+            saved = os.environ.get("PATH", "")
+            os.environ["PATH"] = slow + os.pathsep + saved
+            try:
+                w = arbiter_cls(workdir, backends=("c99",), timeout=1).arbitrate(prog("§1 Say 1."), "hon-slow")[1]
+            finally:
+                os.environ["PATH"] = saved
+            return w["build_failed"], [n["detail"] for n in w["mismatch_notes"]]
+        got = slow_build(Arbiter)
+        want = (["c99"], ["RuntimeError: c99 build stopped after 1 s (a wall clock: host-dependent)"])
+        row(got == want, "arbiter: a build that passes the wall clock is stopped as a run is, and the note names the "
+            "clock: BUILD-FAILED, %s" % want[1][0], "" if got == want else str(got)[:200])
+        got = slow_build(planted(ARBITER_PY, [("clocked(cmd, self.timeout, ", "clocked(cmd, None, ")]).Arbiter)
+        plant("a-build-without-a-clock", got != want, "with no clock on the build, the arbiter waited for as long as the "
+              "compiler worked: " + str(got[1])[:80])
+        ok, told = two_compilers()
+        row(ok, "arbiter: a compiler that works in a second process, as clang does when it also links, is ended with that "
+            "process by the wall clock", "" if ok else told)
+        ok, told = two_compilers([("r = clocked(cmd, self.timeout, ", "r = subprocess.run(cmd, capture_output=True, "
+                                   "text=True, timeout=self.timeout, ")])
+        plant("the-clock-ends-one-process", not ok, "with subprocess.run's own clock the second process goes on: " + told)
         # DH-4: a C program that finds rounding set upward at its entry refuses before it writes anything
         main_c = "int main(int argc, char **argv) {\n"
         upward = mutate_with("c99", lambda s: s.replace(main_c, main_c + "    fesetround(FE_UPWARD);\n", 1))
@@ -2222,23 +2278,26 @@ def honesty_rows(workdir, backends):
         refused = str(e)
     r = run_python(os.path.join(ROOT, "orl.py"), "court", os.path.join(ROOT, "examples", "collatz.orl"), "--ledger",
                    torn, "--backends", backends[0], "--workdir", workdir)
-    ok = (refused is not None and refused.startswith("LEDGER-BROKEN at line 2") and r.returncode == 1
-          and r.stdout.startswith("LEDGER-BROKEN at line 2") and not r.stderr.strip())
+
+    def torn_ok(refused, code, out):
+        return (refused is not None and refused.startswith("LEDGER-BROKEN at line 2") and code == 1
+                and out.startswith("LEDGER-BROKEN at line 2"))
+    ok = torn_ok(refused, r.returncode, r.stdout) and not r.stderr.strip()
     row(ok, "ledger: a ledger torn in mid-line is refused whole, LEDGER-BROKEN at line 2, by the reader and by "
         "'orl.py court' (exit 1, no traceback); none of it is read", "" if ok else "%s | exit %s | %s" % (
             refused, r.returncode, (r.stdout + r.stderr)[-300:]))
 
-    def skip_torn(path):            # the other wrong reading: keep what parses, drop the rest without a word
-        kept = []
-        for line in open(path, "rb").read().split(b"\n"):
-            try:
-                kept.append(json.loads(line))
-            except ValueError:
-                pass
-        return kept
-    kept = skip_torn(torn)
-    plant("ledger-skips-torn-lines", len(kept) == 1, "a reader that skips what does not parse returns %d entry and "
-          "drops line 2 without a word, so the row's refusal is absent" % len(kept))
+    # the other wrong reading, planted in the reader itself: a torn last line is dropped without a word
+    skips = planted(COURT_PY, [('            raise LedgerBroken(i, "the last line has no final newline (a torn write is '
+                                'never read)")\n', "            continue\n")])
+    try:
+        kept, refused = len(skips.read_ledger(torn)), None
+    except skips.LedgerBroken as e:
+        kept, refused = 0, str(e)
+    code, out = orl_cli("court", os.path.join(ROOT, "examples", "collatz.orl"), "--ledger", torn, "--backends",
+                        backends[0], "--workdir", workdir, court=skips)
+    plant("ledger-skips-torn-lines", not torn_ok(refused, code, out), "a reader that skips the torn line returns %d "
+          "entry and drops line 2 without a word, and orl.py court exits %s, so the row fails" % (kept, code))
 
 
 # DH-4: the floating-point state at entry. A harness sets x86-64 MXCSR from ORLP_SET and ORLP_CLEAR (hex) before it
@@ -2718,14 +2777,14 @@ def program_rows(workdir, backends):
         return home
 
     def start(a, home, tag):
-        """Build into home, then start the program: (how, 'exit N'), or (how, 'raised ErrorName')."""
+        """Build into home, then start the program: (how, 'exit N'), or (how, why it was not started)."""
         try:
             cmd, how, _ = a.build("c99", src, home)
         except RuntimeError as e:
             return "build raised RuntimeError: %s" % str(e)[:160], "not started"
         try:
             r = a.run(cmd, tag, cwd=home)
-            return how, "exit %s" % r["exit"]
+            return how, r.get("stopped") or "exit %s" % r["exit"]
         except OSError as e:
             return how, "raised %s" % type(e).__name__
 
@@ -2823,7 +2882,8 @@ def program_rows(workdir, backends):
             rel = home
         cmd = a.build("c99", src, rel)[0]
         try:
-            return rel, "exit %s" % a.run(cmd, tag, cwd=rel)["exit"]
+            r = a.run(cmd, tag, cwd=rel)
+            return rel, r.get("stopped") or "exit %s" % r["exit"]
         except OSError as e:
             return rel, "raised %s" % type(e).__name__
     rel, res = from_relative(Arbiter(workdir, backends=("c99",)), "prog-rel")
@@ -2858,7 +2918,8 @@ def program_rows(workdir, backends):
 
     def outcome(a, tag, out):
         try:
-            out["res"] = "exit %s" % a.run(cmd, tag, cwd=home)["exit"]
+            r = a.run(cmd, tag, cwd=home)
+            out["res"] = r.get("stopped") or "exit %s" % r["exit"]
         except OSError as e:
             out["res"] = "raised %s (%s)" % (type(e).__name__, errno.errorcode.get(e.errno, e.errno))
 
@@ -3186,6 +3247,8 @@ STAND_IN_C = (b'#include <stdio.h>\n#include <string.h>\nint main(int argc, char
               b'    for (int i = 1; i < argc; i++) if (strcmp(argv[i], "--version") == 0) {\n'
               b'        puts("clang version 0.0.0 (a self-test stand-in that builds nothing)"); return 0; }\n'
               b'    return 1;\n}\n')
+SLOW_C = STAND_IN_C.replace(b"#include <string.h>\n", b"#include <string.h>\n#include <time.h>\n").replace(
+    b"    return 1;\n", b"    clock_t t = clock();\n    while (clock() - t < 3 * CLOCKS_PER_SEC) ;\n    return 1;\n")
 
 
 def py_mutant(old, new):
@@ -3618,6 +3681,43 @@ LEDGER_GUARDS = {
 }
 
 
+PINNED_C = (b'#include <stdio.h>\nint main(void) {\n    puts(fopen("pinned", "r") ? "clang version 2" : "clang version 1");\n'
+            b'    return 0;\n}\n')
+
+
+def recorded_compiler_rows(workdir, backends):
+    """The compiler in the record and the witness is the one that builds. The stand-in answers as rustup's rustc does,
+    for the folder it is called in: a file there, as a rust-toolchain.toml would, names another compiler."""
+    if "c99" not in backends:
+        return
+    import subprocess
+    here, d = os.getcwd(), os.path.join(workdir, "pinned")
+    os.makedirs(d, exist_ok=True)
+    for name, data in (("pinned", b""), ("pinned.c", PINNED_C)):
+        with open(os.path.join(d, name), "wb") as fh:
+            fh.write(data)
+    subprocess.run(["clang", "pinned.c", "-o", "clang.exe" if os.name == "nt" else "clang"], cwd=d, capture_output=True)
+
+    def recorded(module):
+        saved = os.environ.get("PATH", "")
+        os.environ["PATH"] = d + os.pathsep + saved
+        os.chdir(d)
+        try:
+            return module.toolchain("c99"), module.toolchains()["clang"]
+        finally:
+            os.chdir(here)
+            os.environ["PATH"] = saved
+    got = recorded(ARB)
+    row(got == ("clang version 1",) * 2, "arbiter: called from a folder that names another compiler, the record and the "
+        "witness hold the one that the builds call", str(got))
+    got = recorded(planted("src/orlog/arbiter.py", [
+        ('capture_output=True, text=True, cwd=tempfile.gettempdir())      # as', 'capture_output=True, text=True)      # as'),
+        ('[exe, "--version"], capture_output=True, text=True, cwd=tempfile.gettempdir())',
+         '[exe, "--version"], capture_output=True, text=True)')]))
+    plant("compiler-asked-in-the-callers-folder", got == ("clang version 2",) * 2, "asked in the caller's folder, the "
+          "record names a compiler that built nothing: " + str(got))
+
+
 def ledger_refused(court, path, body, line):
     """'' when the reader refuses the ledger whole, LEDGER-BROKEN at that line; else what it did."""
     with open(path, "wb") as fh:
@@ -3832,6 +3932,25 @@ def chain_rows(arb, workdir, backends):
     wa, wb = witness_bytes(randomized.Arbiter)
     plant("run-id-random", wa != wb, "with the run folder's random name as the run id, the two witnesses differ "
           "(%d bytes and %d), so the row fails" % (len(wa), len(wb)))
+
+    def failed_twice(module):
+        """Two arbitrations of a program that fails with a word of its own, another one each time: (are the two
+        witnesses alike, does each note quote its run's own word)."""
+        says = py_mutant(PY_FINISH, "        _sys.stderr.write('thread %s ends\\n' % __import__('os').urandom(8).hex())\n"
+                                    "        _sys.exit(1)")
+        out, words = [], []
+        for _ in range(2):
+            w2 = module.Arbiter(workdir, backends=("python",), mutate=says).arbitrate(
+                read("examples/collatz.orl"), "dhf2")[1]
+            words.append(w2["mismatch_notes"][0].get("stderr") or "")
+            out.append(json.dumps(module.witness_artifact(w2), indent=1, sort_keys=True, ensure_ascii=True))
+        return out[0] == out[1], words[0] != words[1] and all(re.fullmatch("thread [0-9a-f]{16} ends", x) for x in words)
+    got = failed_twice(ARB)
+    row(got == (True, True), "arbiter (DHF-2): two runs of a program that fails with another last word on stderr each "
+        "time give byte-identical witnesses, and each run's note, which is printed, quotes its own word",
+        "" if got == (True, True) else "witnesses alike %s, words quoted %s" % got)
+    got = failed_twice(planted(ARBITER_PY, [('if k != "stderr"} for n in', "} for n in")]))
+    plant("stderr-in-the-witness", got == (False, True), "with the word kept, the two witnesses differ")
     d = os.path.join(workdir, "dh3-verify")
     os.makedirs(d, exist_ok=True)
     it = Interp(comp.prog, comp.an, comp.law_seal, comp.text_seal, trace=True).run()
@@ -4428,6 +4547,563 @@ def dh6_rows(arb, workdir, backends):
           "ratified claims, so the row fails" % cli(off)[1])
 
 
+def arbiter_fault_rows(workdir, backends):
+    """The arbiter where something goes wrong around a run: a law file with an odd name, a backend that is late, dies,
+    does not start or is not the same twice. What the verdict and its note say. The programs run under Python, so most
+    rows need no compiler."""
+    # 1. a law file's name is its author's: no program sees it
+    seen_by = tuple(b for b in backends if b in ("python", "c99")) or backends
+
+    def handed(arbiter_cls, name):
+        """(the names the programs' files were given, the dissent kind) for one law in a file of this name."""
+        tags = []
+
+        class Recording(arbiter_cls):
+            def run(self, cmd, tag, **kw):
+                tags.append(tag)
+                return arbiter_cls.run(self, cmd, tag, **kw)
+        w = Recording(workdir, backends=seen_by).arbitrate(prog("§1 Say 5."), name)[1]
+        return tags, w["dissent_kind"]
+    odd = ("ørlǫg", "日本", "n" * 160)
+    plain = handed(Arbiter, "plain")
+    got = {n: handed(Arbiter, n) for n in odd}
+    ok = plain[1] == "NONE" and all(g == plain for g in got.values())
+    row(ok, "arbiter: a law file named ørlǫg, 日本 or with 160 letters agrees as a plain one does, and the programs' files "
+        "are named alike under all of them: a law file's name reaches no program (E11, for the file as for the folder)",
+        "" if ok else "; ".join("%s %s" % (n[:8], g[1]) for n, g in got.items()))
+    named = planted(ARBITER_PY, [('r = self.run(cmd, "%s-%s" % (RUN_TAG, b),', 'r = self.run(cmd, "%s-%s" % (w["name"], b),')])
+    tags, kind = handed(named.Arbiter, odd[0])
+    plant("law-name-on-the-command-line", tags != plain[0], "with a run's files named after the law file, a program is "
+          "handed the name %s, and the run reads %s" % (tags[:1], kind))
+
+    # what follows spoils the Python backend of one small law, through the arbiter's mutate hook
+    five = prog("§1 Let a be 5.", "§2 Let b be 7.", "§3 Say a.", "§4 Say b.", "§5 Say a plus b.")
+    say = "        self.out.write(line)\n"
+    start = 'if __name__ == "__main__":\n'
+
+    def spoilt(*pairs):
+        return lambda b, src: functools.reduce(lambda s, p: py_mutant(*p)(b, s), pairs, src)
+
+    def tried(arbiter_cls, mutate, src=five, **kw):
+        """(the witness, its first note) of a spoilt run, or (None, the exception's name)."""
+        try:
+            w = arbiter_cls(workdir, backends=("python",), mutate=mutate, **kw).arbitrate(src, "fault")[1]
+        except Exception as e:
+            return None, "TRACEBACK " + type(e).__name__
+        return w, (w["mismatch_notes"] or [{}])[0]
+
+    # 2. a program that is not the same twice: its dissent is localized on the run it was read from
+    def in_run(k, clause):
+        """The text of this clause's Say spoilt in the program's k-th run in one folder, right in every other run."""
+        return ("%s        if _run == %d and c == %d:\n            line = b'X' + line[1:]\n" % ("", k, clause))
+    count = (start, start + "    _run = 1 + __import__('os').path.exists('seen')\n    open('seen', 'w').close()\n")
+    once = spoilt(count, (say, in_run(1, 5) + say))
+    twice = spoilt(count, (say, in_run(1, 5) + in_run(2, 3) + say))
+    mute = spoilt((PY_CLOSE, PY_CLOSE + "\n        __import__('os').remove(_sys.argv[1])"))
+
+    def own_run_ok(arbiter_cls):
+        got = [tried(arbiter_cls, m)[1] for m in (once, twice)]
+        got.append(tried(arbiter_cls, mute, prog("§1 Let a be 5."))[1])
+        return ([g.get("first_divergent_event") for g in got[:2]] == [5, 5]
+                and "its output file is missing" in got[2].get("detail", "")), str([
+                    g.get("first_divergent_event") or g.get("detail") for g in got])
+    ok, told = own_run_ok(Arbiter)
+    row(ok, "arbiter: a dissent is localized on the run it was read from: a program wrong at event 5 in that run is "
+        "named there, though its next run is right or wrong at event 3, and one that left no output file is told so",
+        "" if ok else told)
+    follow = '                seen = Followed({b: os.path.join(homes[b][0], "%s-%s.trace" % (RUN_TAG, b)) for b in dissent})\n'
+    again = planted(ARBITER_PY, [(follow, '                for b in dissent:\n                    self.run(results[b]["cmd"], '
+                                          '"%s-%s" % (RUN_TAG, b), trace=True, cwd=homes[b][0], tmp=homes[b][2])\n'
+                                  + follow)])
+    ok, told = own_run_ok(again.Arbiter)
+    plant("localized-on-another-run", not ok, "localized on a second run of the program, as it was, the notes read %s"
+          % told)
+
+    # 3. a program that dies leaves its trace cut anywhere, and one gone wrong may leave lines that are no events
+    comp = compile_bytes(five)
+    lines = Interp(comp.prog, comp.an, comp.law_seal, comp.text_seal, trace=True).run().trace
+    one, two = len(lines[0]) + 1, len(lines[1]) + 1
+
+    def leaves(change):
+        """The program writes its trace whole, changes it so, and dies. Its last word stands between a first line and a
+        note."""
+        return spoilt((PY_FINISH, "        self.trace.close()\n        d = open(_sys.argv[3], 'rb').read()\n"
+                                  "        open(_sys.argv[3], 'wb').write(%s)\n"
+                                  "        _sys.stderr.write('first\\nplanted: it died\\nnote: more\\n')\n"
+                                  "        _sys.exit(1)" % change))
+    ends = {"d[:0]": 1, "d[:1]": 1, "d[:5]": 1, "d[:%d]" % (one - 1): 1, "d[:%d]" % one: 2, "d[:%d]" % (one + 5): 2,
+            "d[:%d]" % (one + two // 2): 2, "d + b'end\\n'": 6, "d + b'\\xff\\xfe\\n'": 6, "d + b'6 S x 00 00\\n'": 6,
+            "d + b'6 S \\xff 00 00\\n'": 6}
+
+    def cut_ok(arbiter_cls):
+        got = {c: tried(arbiter_cls, leaves(c)) for c in ends}
+        bad = [(c, n if w is None else n.get("first_divergent_event")) for c, (w, n) in got.items() if w is None
+               or w["dissent_kind"] != "BACKEND-DISSENT" or n.get("first_divergent_event") != ends[c]
+               or (c.startswith("d[") and not n.get("backend_payload", "").startswith("(no "))]
+        return not bad, "%d of %d: %s" % (len(bad), len(ends), bad[:3])
+    ok, told = cut_ok(Arbiter)
+    row(ok, "arbiter: a trace cut at any of %d places, and one with a line after its end that is no event, are read as "
+        "a dissent at the event that is not there whole, never as a payload and never as a traceback" % (
+            sum(c.startswith("d[") for c in ends)), "" if ok else told)
+    halves = planted(ARBITER_PY, [('if b.endswith(b"\\n") and b.count(b" ") == 4 else None', "if b else None")])
+    ok, told = cut_ok(halves.Arbiter)
+    plant("half-a-line-read-as-an-event", not ok, "with any line read as an event the notes go wrong for " + told)
+    strict = planted(ARBITER_PY, [('got = b[:-1].decode("ascii", "replace")', 'got = b[:-1].decode("ascii")')])
+    ok, told = cut_ok(strict.Arbiter)
+    plant("a-line-of-five-fields-taken-for-text", not ok and "TRACEBACK UnicodeDecodeError" in told, "with the line "
+          "decoded as ASCII or not at all, the arbitration ends there: " + told)
+
+    # 4. what a note must say where it shows no two different payloads: how the program ended, or which field differs
+    chain = ('        self.head = _hashlib.sha256(self.head + kind + _struct.pack(">II", c, len(payload)) + payload)'
+             '.digest()\n')
+    fields = {"kind": ("        kind = b'M' if c == 3 else kind\n", ["kind", "chain head"], "M", "§3"),
+              "clause": ("        c = 3 if c == 4 else c\n", ["clause", "chain head"], "S", "§3")}
+
+    def told_apart(arbiter_cls):
+        bad = []
+        w, n = tried(arbiter_cls, leaves("d[:%d]" % (one + two // 2)))
+        if (n.get("exit"), n.get("stderr")) != (1, "planted: it died") or "may have failed later" not in n.get(
+                "detail", ""):
+            bad.append("the end")
+        for f, (edit, differs, kind, clause) in fields.items():
+            w, n = tried(arbiter_cls, spoilt((chain, edit + chain)))
+            if (n.get("differs"), n.get("backend_event_kind"), n.get("backend_clause")) != (differs, kind, clause):
+                bad.append(f)
+        w, n = tried(arbiter_cls, spoilt(('b"orlog-trace-0" + bytes.fromhex(', 'b"orlog-trace-1" + bytes.fromhex(')))
+        if n.get("differs") != ["chain head"]:
+            bad.append("the chain's head")
+        return not bad, "not told: " + ", ".join(bad)
+    ok, told = told_apart(Arbiter)
+    row(ok, "arbiter: the note of a program that failed gives its exit status, its last word on stderr, and that it may "
+        "have failed later than its trace ends; where two payloads are equal it names what differs, the kind, the "
+        "clause or the chain's head", "" if ok else told)
+    mute = planted(ARBITER_PY, [('                note["differs"] = [f for f, x, y in zip(TRACE_FIELDS, a, got) if x != y]\n',
+                                 "")])
+    ok, told = told_apart(mute.Arbiter)
+    plant("note-names-no-field", not ok, "without the field, two equal payloads stand side by side, and what differs is "
+          + told)
+    curt = planted(ARBITER_PY, [('        if run.get("exit") != 0:            # how', '        if False:  # how')])
+    ok, told = told_apart(curt.Arbiter)
+    plant("note-hides-how-it-ended", not ok, "without the program's end the note names an event and no failure: " + told)
+    words = [told_apart(planted(ARBITER_PY, [e]).Arbiter)[0] for e in (
+        ("said[-1][:300]", "said[0][:300]"), (' and not x.startswith("note: ")]', "]"))]
+    plant("note-quotes-another-word", not any(words), "with the first line of stderr quoted, or the last one though it is "
+          "a note, the row fails")
+
+    # 5. two programs that wrote the reference's bytes and then failed do not stand together against it
+    def pair(arbiter_cls, mutate):
+        """The dissent kind of two backends, both the spoilt Python program, so that no compiler is needed."""
+        from orlog.lower import Lowered
+
+        class Pair(arbiter_cls):
+            def build(self, backend, *a, **kw):
+                return arbiter_cls.build(self, "python", *a, **kw)
+        src = mutate("python", ARB.generate("python", Lowered(comp)))
+        return Pair(workdir, backends=("python", "c99"), mutate=lambda b, s: src).arbitrate(five, "fault")[1][
+            "dissent_kind"]
+    fails = spoilt((PY_FINISH, PY_FINISH.replace("_sys.exit(0)", "_sys.exit(7)")))
+    wrong = spoilt((say, "        line = line.replace(b'12', b'13')\n" + say))
+    kinds = pair(Arbiter, fails), pair(Arbiter, wrong)
+    row(kinds == ("BACKEND-DISSENT", "REFERENCE-DISSENT"), "arbiter: two backends that wrote the reference's bytes and "
+        "exited 7 are BACKEND-DISSENT; two that agree on another output are REFERENCE-DISSENT", "%s, %s" % kinds)
+    loose = planted(ARBITER_PY, [('\n                and all(r.get("exit") == 0 for r in rs))\n', ")\n")])
+    kind = pair(loose.Arbiter, fails)
+    plant("failed-programs-stand-together", kind == "REFERENCE-DISSENT", "without the exit condition the two failed "
+          "programs read %s, though each wrote what the reference wrote" % kind)
+
+    # 6. a program that was built and that the host does not start: removed since, or no program on this machine
+    def unstartable(arbiter_cls):
+        class Gone(arbiter_cls):
+            def build(self, *a, **kw):
+                return (["gone.exe"],) + arbiter_cls.build(self, *a, **kw)[1:]
+        return tried(Gone, None)
+    w, n = unstartable(Arbiter)
+    ok = (w is not None and w["dissent_kind"] == "STOPPED-BY-HOST" and w["stopped"] == ["python"]
+          and not w["agreeing"] + w["dissenting"] and "did not start it" in n.get("detail", ""))
+    row(ok, "arbiter: a program that was built and that the host does not start is STOPPED-BY-HOST with the host's "
+        "reason, neither agreeing nor dissenting, never a traceback", "" if ok else str(n)[:300])
+    unguarded = planted(ARBITER_PY, [("            except OSError as e:\n                if e.errno == getattr(errno, ",
+                                      "            except ZeroDivisionError as e:\n                if e.errno == getattr("
+                                      "errno, ")])
+    w, n = unstartable(unguarded.Arbiter)
+    plant("start-unguarded", w is None, "without the guard the arbitration ends in %s and gives no verdict" % n)
+
+    # 7. memory: a reference that has none left is the host's stop, and a late dissent costs no trace held whole
+    def starved(run, clause):
+        """The reference has no memory from this clause of its run-th run on."""
+        runs = []
+
+        @contextlib.contextmanager
+        def patch():
+            saved = Interp.stmt
+            runs.append(1)
+
+            def stmt(self, c, s):
+                if len(runs) == run and c.id >= clause:
+                    raise MemoryError
+                return saved(self, c, s)
+            Interp.stmt = stmt
+            try:
+                yield
+            finally:
+                Interp.stmt = saved
+        return patch
+    w, n = tried(Arbiter, None, reference_patch=starved(1, 1))
+    ok = (w is not None and w["dissent_kind"] == "STOPPED-BY-HOST" and w["stopped"] == ["reference"]
+          and "ran out of memory" in n["detail"])
+    row(ok, "arbiter: a reference that runs out of memory is STOPPED-BY-HOST, as one past its budget is: no receipt, no "
+        "refusal, never a traceback", "" if ok else str(n)[:300])
+    unheld = planted(ARBITER_PY, [("        except (HostStop, MemoryError) as e:", "        except HostStop as e:")])
+    w, n = tried(unheld.Arbiter, None, reference_patch=starved(1, 1))
+    plant("reference-memory-unguarded", w is None, "without the guard the arbitration ends in %s" % n)
+
+    def wrong_in(clause):
+        return spoilt((say, "        if c == %d:\n            line = b'X' + line[1:]\n" % clause + say))
+
+    def second_run(arbiter_cls):
+        """The reference has no memory from clause 4 of its second run on: the notes of a program wrong at event 5, not
+        found again, and of one wrong at event 3, found before."""
+        got = [tried(arbiter_cls, wrong_in(c), reference_patch=starved(2, 4)) for c in (5, 3)]
+        ok = (all(w is not None and w["dissent_kind"] == "BACKEND-DISSENT" and w["dissenting"] == ["python"]
+                  for w, _ in got) and [n.get("first_divergent_event") for _, n in got] == [None, 3]
+              and "ran out of memory when it ran again" in got[0][1]["detail"] and "first 2 events" in got[0][1]["detail"])
+        return ok, "; ".join("%s: %s" % (w and w["dissent_kind"], str(n)[:150]) for w, n in got)
+    ok, told = second_run(Arbiter)
+    row(ok, "arbiter: a dissent stands though the reference runs out of memory when it runs again to find the place: the "
+        "note says so, and a place found before that is named", "" if ok else told)
+    once_only = planted(ARBITER_PY, [("                except MemoryError:         # the dissent",
+                                      "                except ZeroDivisionError:   # the dissent")])
+    ok, told = second_run(once_only.Arbiter)
+    plant("second-run-unguarded", not ok, "without the guard the dissent is lost: " + told[:60])
+
+    def no_room(b, src):
+        raise MemoryError
+    w, n = tried(Arbiter, no_room)
+    ok = w is not None and (w["dissent_kind"], w["stopped"], n["detail"]) == (
+        "STOPPED-BY-HOST", ["arbiter"], "STOPPED-BY-HOST: the arbiter ran out of memory")
+    row(ok, "arbiter: memory that runs out after the reference's run, where the outputs are compared, is the host's stop "
+        "too, and the arbiter is named", "" if ok else str(n)[:300])
+    outside = planted(ARBITER_PY, [("            return self.compared(comp, w, ref)\n", ""), (
+        "            return comp, w, None\n\n    def compared(",
+        "            return comp, w, None\n        return self.compared(comp, w, ref)\n\n    def compared(")])
+    w, n = tried(outside.Arbiter, no_room)
+    plant("arbiter-memory-unguarded", w is None, "with the guard around the reference alone it ends in %s" % n)
+    long = prog("§1 Let a be 5.", "§2 For each i from 1 to 10000, do the following.", "§2.1 Set a to i.", "§3 Say a.")
+    late = spoilt((say, "        line = line.replace(b'10000', b'10001')\n" + say))
+
+    def held(arbiter_cls):
+        """(the event the note names, the bytes the arbiter held at most) for a law whose 20,002nd event is wrong."""
+        import tracemalloc
+        tracemalloc.start()
+        try:
+            n = tried(arbiter_cls, late, long)[1]
+            return n.get("first_divergent_event"), tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+    event, peak = held(Arbiter)
+    ok = event == 20002 and peak < 2 * 10 ** 6
+    row(ok, "arbiter: a dissent at event 20,002 is named there while the arbiter holds less than 2 MB: the two traces "
+        "are compared line by line, never held", "" if ok else "event %s, %d bytes" % (event, peak))
+    whole = planted(ARBITER_PY, [("        self.n += 1\n        for b, fh",
+                                  "        self.n += 1\n        self.at.setdefault('', []).append(line)\n        for b, fh")])
+    event, more = held(whole.Arbiter)
+    plant("trace-held-whole", more >= 2 * 10 ** 6, "with the reference's trace kept as a list the arbiter holds more "
+          "than 2 MB for the same law")
+
+    # 8. orl.py over a chain verifier that the host stopped or did not start, or that died before it printed its lines
+    held_law = os.path.join(workdir, "fault-claim.orl")
+    with open(held_law, "wb") as fh:
+        fh.write(prog("§1 Let a be 5.", "§2 We claim that a is positive, by computation."))
+
+    def cli(*args, orl=None, arbiter=Arbiter, **kw):
+        """orl.py in this process, over the Python backend and this arbiter: (its exit status, what it printed)."""
+        m = orl or ORL
+        saved, m.Arbiter = m.Arbiter, functools.partial(arbiter, **kw)
+        try:
+            return orl_cli(*args, "--backends", "python", "--workdir", workdir, orl=m)
+        finally:
+            m.Arbiter = saved
+
+    @contextlib.contextmanager
+    def verifier(fate):
+        import subprocess
+        real = subprocess.run
+
+        def run(args, *a, **kw):
+            if ARB.VERIFY_PY not in args:
+                return real(args, *a, **kw)
+            if fate == "late":
+                raise subprocess.TimeoutExpired(args, kw["timeout"])
+            if fate == "not started":
+                raise OSError(12, "planted: no memory for it")
+            return subprocess.CompletedProcess(args, 1, b"", b"MemoryError\n")
+        subprocess.run = run
+        try:
+            yield
+        finally:
+            subprocess.run = real
+
+    def unverified(**kw):
+        got = []
+        for fate in ("late", "dead", "not started"):
+            with verifier(fate):
+                got.append((cli("run", held_law, **kw), cli("court", held_law, **kw)))
+        ok = all(r == 2 and "STOPPED-BY-HOST  stopped by the host [chain verifier]" in ro and c == 2
+                 and co.startswith("STOPPED-BY-HOST: the chain verifier ") and "BROKEN" not in ro + co
+                 for (r, ro), (c, co) in got)
+        return ok, " | ".join("run %s, court %s %s" % (r, c, co.strip()[:90]) for (r, _), (c, co) in got)
+    ok, told = unverified()
+    row(ok, "orl.py run and court: a chain verifier that ran past the wall clock, that died without its lines, or that "
+        "the host did not start is the host's stop, named so with exit 2 by both; no receipt is called broken",
+        "" if ok else told)
+    needed = planted(ARBITER_PY, [("            except OSError as e:                # no memory",
+                                   "            except ZeroDivisionError as e:      # no memory")])
+    ok, told = unverified(arbiter=needed.Arbiter)
+    plant("verifier-start-unguarded", not ok and "TRACEBACK OSError" in told, "without the guard the verdict of the "
+          "programs that ran is lost in a traceback: " + told.split(" | ")[-1])
+    silent = planted(ARBITER_PY, [('                stopped.append("chain verifier")\n', "")])
+    ok, told = unverified(arbiter=silent.Arbiter)
+    plant("run-silent-over-an-unverified-chain", not ok, "without it in the run's stops, 'run' agrees and exits 0 over "
+          "receipts that nothing bound to a trace: " + told[:60])
+    blaming = planted("orl.py", [('    if w["chain"].get("stopped"):  ', "    if False:  ")])
+    ok, told = unverified(orl=blaming)
+    plant("late-verifier-read-as-a-broken-receipt", not ok and "RECEIPT-BROKEN" in told, "without the reading the court "
+          "blames the receipt: " + told[:120])
+
+    dies = spoilt((PY_FINISH, "        __import__('os')._exit(9)"))
+
+    def dead_ok(arbiter_cls):
+        (r, ro), (c, co) = [cli(x, held_law, arbiter=arbiter_cls, mutate=dies) for x in ("run", "court")]
+        ok = (r == c == 2 and "dissent [python] BACKEND-DISSENT" in ro and "BROKEN" not in ro + co
+              and "integrity CONTESTED" in co)
+        return ok, "run %s, court %s %s" % (r, c, co.strip().split("\n")[0][:120])
+    ok, told = dead_ok(Arbiter)
+    row(ok, "orl.py run and court: a program that died in its run, with its receipt's file opened and empty, is a "
+        "dissent, and the court reads CONTESTED: no receipt was written, so none is broken", "" if ok else told)
+    empty = planted(ARBITER_PY, [('(open(rec, "rb").read() or None) if', 'open(rec, "rb").read() if')])
+    ok, told = dead_ok(empty.Arbiter)
+    plant("empty-file-read-as-a-receipt", not ok and "RECEIPT-BROKEN" in told, "with the empty file read as a receipt the "
+          "court reads nothing: " + told)
+
+    # 9. the chain verifier itself, over the reference's own files, in this process
+    def by_reference(src, name):
+        """(the law's seal, the trace's path, the receipt's path) of one law, as the reference would write them."""
+        c = compile_bytes(src)
+        it = Interp(c.prog, c.an, c.law_seal, c.text_seal, trace=True).run()
+        paths = [os.path.join(workdir, name + ext) for ext in (".trace", ".receipt")]
+        for path, data in zip(paths, (("\n".join(it.trace) + "\n").encode("ascii"), it.receipt("reference"))):
+            with open(path, "wb") as fh:
+                fh.write(data)
+        return [c.law_seal] + paths
+
+    def verify(module, law, *args):
+        import io
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                code = module.main([law, "fault"] + list(args))
+        except Exception as e:
+            code = "TRACEBACK " + type(e).__name__
+        return code, buf.getvalue().splitlines()
+
+    def verifier_peak(module):
+        import tracemalloc
+        law, trace, receipt = by_reference(long, "fault-long")
+        tracemalloc.start()
+        try:
+            code, out = verify(module, law, "reference", trace, receipt)
+            return code, out, tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+    code, out, peak = verifier_peak(planted("src/verify_chain.py", []))
+    ok = code == 0 and out[0].startswith("VERIFIED reference fault 20002 ") and peak < 10 ** 6
+    row(ok, "verifier: a trace of 20,002 events is verified while less than 1 MB is held: it is read line by line",
+        "" if ok else "exit %s, %d bytes" % (code, peak))
+    at_once = planted("src/verify_chain.py", [("chain(bytes.fromhex(law_hex), fh)",
+                                               "chain(bytes.fromhex(law_hex), fh.readlines())")])
+    code, out, more = verifier_peak(at_once)
+    plant("verifier-reads-the-trace-at-once", more >= 10 ** 6, "read at once, the same trace costs more than 1 MB (and "
+          "a run near the host's budget many gigabytes)")
+
+    # 10. a number of 5,000 digits in a receipt: Python's int() raises over 4,300, which neither reader had met
+    law, trace, receipt = by_reference(five, "fault-digits")
+    huge = os.path.join(workdir, "fault-digits-huge.receipt")
+    with open(receipt, "rb") as fh:
+        good = fh.read()
+    with open(huge, "wb") as fh:
+        fh.write(re.sub(rb"\nevents [0-9]+\n", b"\nevents " + b"1" * 5000 + b"\n", good))
+
+    def digits_ok(vc, court):
+        """The verifier over the huge receipt and then the good one, over no backend at all, and the court's reader."""
+        code, out = verify(vc, law, "reference", trace, huge, "reference", trace, receipt)
+        none = verify(vc, law)
+        try:                    # by this court's own refusal: a planted copy has a class of its own
+            with open(huge, "rb") as fh:
+                court.read_receipt(fh.read())
+            read_by = "accepted"
+        except court.ReceiptBroken:
+            read_by = ""
+        except Exception as e:
+            read_by = "TRACEBACK " + type(e).__name__
+        return (code == 1 and [x.split(" ")[0] for x in out] == ["BROKEN", "VERIFIED"] and none[0] == 2
+                and not read_by), "verifier %s with %d lines, over no backend %s; court %s" % (
+                    code, len(out), none[0], read_by or "RECEIPT-BROKEN")
+    VC = planted("src/verify_chain.py", [])
+    ok, told = digits_ok(VC, COURT)
+    row(ok, "verifier and court: a receipt whose event count has 5,000 digits is BROKEN to the one, which goes on to "
+        "the next backend, and RECEIPT-BROKEN to the other, no traceback; the verifier given no backend at all "
+        "answers with its usage and exit 2, never with 0", "" if ok else told)
+    counted = planted("src/verify_chain.py", [('if (r["events"], r["trace-head"]) != (str(n), head):',
+                                               'if (int(r["events"]), r["trace-head"]) != (n, head):')])
+    ok, told = digits_ok(counted, COURT)
+    plant("verifier-counts-with-int", not ok, "with the count read by int() the verifier stops at the first receipt: "
+          + told)
+    endless = planted(COURT_PY, [('DEC, HEX64 = r"(?:0|[1-9][0-9]{0,19})"', 'DEC, HEX64 = r"(?:0|[1-9][0-9]*)"')])
+    ok, told = digits_ok(VC, endless)
+    plant("court-reads-any-number", not ok, "with a count of any length read, the court's reader ends in a traceback: "
+          + told)
+    ok, told = digits_ok(planted("src/verify_chain.py", [("if len(argv) < 5 or (len", "if (len")]), COURT)
+    plant("verifier-given-no-backend-passes", not ok, "without the least length of its call it checks nothing and says "
+          "so with exit 0: " + told)
+
+    # a trace with two faults: its first line counts wrong, and its last has no newline
+    def first_fault(vc):
+        try:
+            return "none after %d events" % vc.chain(bytes(32), io.BytesIO(b"9 S 1 - " + b"0" * 64 + b"\n2 S 1 -"))[0]
+        except ValueError as e:
+            return str(e)
+    said = first_fault(VC)
+    row(said == "trace line 1 counts event 9", "verifier: of two faults of a trace the first is named", said)
+    said = first_fault(planted("src/verify_chain.py", [(
+        "    for i, line in enumerate(trace, 1):\n", "    trace = trace.read()\n"
+        "    if not trace.endswith(b\"\\n\"):\n"
+        "        raise ValueError(\"the trace's last line has no final newline\")\n"
+        "    for i, line in enumerate(io.BytesIO(trace), 1):\n")]))
+    plant("verifier-looks-at-the-end-first", said != "trace line 1 counts event 9", "with the trace read whole it "
+          "says: " + said)
+
+    # 11. a temporary folder whose path is outside the machine's code page, as an account's name can make it
+    if "rust" in backends:
+        import tempfile
+        odd_temp = os.path.join(workdir, "temp-ørlǫg")
+        os.makedirs(odd_temp, exist_ok=True)
+
+        short = False                   # whether Windows has an ASCII name for the folder: asked here, not of the arbiter
+        if os.name == "nt":
+            import ctypes
+            buf = ctypes.create_unicode_buffer(32768)
+            ctypes.windll.kernel32.GetShortPathNameW(os.path.abspath(odd_temp), buf, len(buf))
+            short = buf.value != "" and buf.value.isascii()
+
+        def rust_under(module):
+            saved, tempfile.tempdir = tempfile.tempdir, odd_temp
+            try:
+                w = module.Arbiter(workdir, backends=("rust",)).arbitrate(five, "fault")[1]
+            finally:
+                tempfile.tempdir = saved
+            n = (w["mismatch_notes"] or [{}])[0].get("detail", "")
+            return w["dissent_kind"] == "NONE" or not short and "set TMP" in n, "%s %s" % (w["dissent_kind"], n[-160:])
+        ok, told = rust_under(ARB)
+        row(ok, "arbiter: under a temporary folder named temp-ørlǫg the Rust backend builds and agrees; where the folder "
+            "has no short name in ASCII, its failed build says to set TMP to an ASCII path", "" if ok else told)
+        long_form = planted(ARBITER_PY, [('tmproot = ascii_path(tempfile.mkdtemp(prefix="orlog-run-"))',
+                                          'tmproot = tempfile.mkdtemp(prefix="orlog-run-")'),
+                                         ('"" if btmp.isascii() else', '"" if True else')])
+        ok, told = rust_under(long_form)
+        import subprocess               # whether rustc itself builds there: with another linker it may
+        with open(os.path.join(odd_temp, "probe.rs"), "wb") as fh:
+            fh.write(b"fn main() {}\n")
+        bare = subprocess.run(["rustc", "probe.rs", "-o", "probe.exe"], cwd=odd_temp, capture_output=True,
+                              env=dict(os.environ, TMP=odd_temp, TEMP=odd_temp, TMPDIR=odd_temp)).returncode == 0
+        plant("temp-path-as-it-is", not ok, "with the folder's own path the build reads %s, as a plain rustc there does"
+              % told.split(" ")[0], equivalent=bare)
+        ok, told = rust_under(planted(ARBITER_PY, [('tmproot = ascii_path(tempfile.mkdtemp(prefix="orlog-run-"))',
+                                                    'tmproot = tempfile.mkdtemp(prefix="orlog-run-")')]))
+        plant("temp-path-not-shortened", not ok, "with the short name left unused, though there is one, the build reads "
+              + told.split(" ")[0], equivalent=bare or not short)
+
+    # 12. what no row had read: six wrong arbiters, each with one of the faults planted here, had passed every row
+    want = {"backend": "python", "kind": "DIVERGENCE", "first_divergent_event": 5, "clause": "§5", "event_kind": "S",
+            "reference_payload": "31320a", "backend_payload": "31330a", "differs": ["payload", "chain head"],
+            "first_output_byte_differing": 5, "replacement": "the reference's bytes are kept (declared authority); "
+                                                             "this backend's run is quarantined"}
+    n = tried(Arbiter, wrong)[1]
+    row(n == want, "arbiter: a last digit wrong in the fifth event is told whole: event 5, §5, S, the reference's 31320a "
+        "against 31330a, the payload and the head, output byte 5", "" if n == want else str(n)[:300])
+    a_side, b_side = 'note["reference_payload"] = a[3] if a else', 'note["backend_payload"] = got[3] if got else'
+    for name, pairs, says in (
+            ("note-counts-one-too-many", [('note["first_divergent_event"] = event\n',
+                                           'note["first_divergent_event"] = event + 1\n')], "event 6"),
+            ("note-changes-the-sides", [(a_side, 'note["backend_payload"] = a[3] if a else'),
+                                        (b_side, 'note["reference_payload"] = got[3] if got else')],
+             "the backend's payload as the reference's"),
+            ("note-loses-the-byte", [('note["first_output_byte_differing"] = off\n',
+                                      'note["first_output_byte_differing"] = 0\n')], "output byte 0")):
+        n = tried(planted(ARBITER_PY, pairs[::-1]).Arbiter, wrong)[1]
+        plant(name, isinstance(n, dict) and n != want, "under the plant the note gives " + says)
+
+    @contextlib.contextmanager
+    def clock_at_the_end():
+        """The wall clock runs out as a program ends: its files are whole, and the host counts it as stopped."""
+        import subprocess
+        real = subprocess.run
+
+        def run(args, *a, **kw):
+            r = real(args, *a, **kw)
+            if "timeout" in kw and ARB.VERIFY_PY not in args:
+                raise subprocess.TimeoutExpired(args, kw["timeout"])
+            return r
+        subprocess.run = run
+        try:
+            yield
+        finally:
+            subprocess.run = real
+
+    def late_ok(arbiter_cls):
+        with clock_at_the_end():
+            w, n = tried(arbiter_cls, None)
+        return (w is not None and w["dissent_kind"] == "STOPPED-BY-HOST" and w["stopped"] == ["python"]
+                and not w["agreeing"] + w["dissenting"] and n["detail"].startswith("timeout after ")), str(
+                    w and (w["dissent_kind"], w["agreeing"]))
+    ok, told = late_ok(Arbiter)
+    row(ok, "arbiter: a program the wall clock stopped after its last byte is STOPPED-BY-HOST, neither agreeing nor "
+        "dissenting, though every file it left is right", "" if ok else told)
+    ended = planted(ARBITER_PY, [(
+        '                return {"exit": None, "stopped": "timeout after %d s (a wall clock: host-dependent)" % self.timeout,\n'
+        '                        "stderr": "", "out": None, "receipt": None, "trace": None}\n',
+        '                r = subprocess.CompletedProcess(args, 0, b"", b"")\n                break\n')])
+    ok, told = late_ok(ended.Arbiter)
+    plant("stopped-program-read-as-ended", not ok, "with the time-out read as the program's end, the run reads " + told)
+
+    class Unbuilt(Arbiter):
+        def build(self, *a, **kw):
+            raise RuntimeError("planted: no build")
+    never = dict(mutate=spoilt((say, "        line = b'X' + line[1:]\n" + say)))
+
+    def said_ok(orl=None):
+        """orl.py run over a dissent, a failed build and a stop: exit 2 each time, and the line that says which."""
+        talks = os.path.join(workdir, "fault-says.orl")
+        with open(talks, "wb") as fh:
+            fh.write(five)
+        got = [cli("run", talks, orl=orl, **never), cli("run", talks, orl=orl, arbiter=Unbuilt)]
+        with clock_at_the_end():
+            got.append(cli("run", talks, orl=orl))
+        heads = ["agree []  dissent [python] BACKEND-DISSENT\n", "agree []  dissent [] BUILD-FAILED  did not build "
+                 "[python]\n", "agree []  dissent [] STOPPED-BY-HOST  stopped by the host [python]\n"]
+        return ([c for c, _ in got] == [2, 2, 2] and all(h in o for h, (_, o) in zip(heads, got))), "exits %s; %s" % (
+            [c for c, _ in got], got[0][1].split("ref ")[-1].split("\n")[0])
+    ok, told = said_ok()
+    row(ok, "orl.py run: a dissent, a failed build and a program the host stopped each exit 2, with a line that names "
+        "which it is", "" if ok else told)
+    for name, old, new in (
+            ("run-exits-0-over-a-dissent", '            worst = max(worst, 2)\n    return worst\n',
+             '            worst = max(worst, 0)\n    return worst\n'),
+            ("run-prints-a-dissent-as-agreement", '",".join(w["agreeing"]), ",".join(w["dissenting"]),\n            '
+             'w["dissent_kind"])', '",".join(w["agreeing"] + w["dissenting"]), "",\n            "NONE")')):
+        ok, told = said_ok(planted("orl.py", [(old, new)]))
+        plant(name, not ok, "under the plant: " + told)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--backends", default="python,c99,rust")
@@ -4482,11 +5158,13 @@ def main():
     backend_plants(workdir, backends)
     program_rows(workdir, backends)
     reference_dissent_plant(workdir, backends)
+    recorded_compiler_rows(workdir, backends)
     ledger_rows(workdir, backends)
     dh5_rows(arb, workdir, backends)
     dh6_rows(arb, workdir, backends)
     receipt_rows(arb, workdir, backends)
     chain_rows(arb, workdir, backends)
+    arbiter_fault_rows(workdir, backends)
     passed = sum(1 for ok, _ in ROWS if ok)
     print("ORLOG SELFTEST %d/%d  (backends: %s)" % (passed, len(ROWS), ",".join(backends)))
     return 0 if passed == len(ROWS) else 1

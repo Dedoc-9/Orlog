@@ -6,7 +6,7 @@ RUNTIME-SPEC section 5), recomputes head0 from the law seal it is given and then
 and compares the result with that run's receipt (its backend, law-seal, events and trace-head lines). Its known
 answers are src/check_chain.py's four reference heads (RUNTIME-SPEC section 9).
 
-  python -I -B src/verify_chain.py LAW_SEAL RUN [BACKEND TRACE RECEIPT]...
+  python -I -B src/verify_chain.py LAW_SEAL RUN BACKEND TRACE RECEIPT [BACKEND TRACE RECEIPT]...
   python -I -B src/verify_chain.py --known-answers
 
 One line per backend, in the order given: VERIFIED <backend> <run> <events> <head>, or BROKEN <backend> <run> <why>.
@@ -17,6 +17,7 @@ backend named. It does not show that the backend computed correctly (agreement a
 the one the backend wrote beyond its place in the run's folder.
 """
 import hashlib
+import io
 import re
 import struct
 import sys
@@ -32,15 +33,16 @@ RUN = re.compile(r"[A-Za-z0-9_.-]+")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 
 
-def chain(law, data):
-    """(events, head hex) of a trace's bytes under a law seal (32 raw bytes); ValueError at the first line that is not
-    a trace line, counts the wrong event, or carries a head that is not the chain of the bytes before it."""
+def chain(law, trace):
+    """(events, head hex) of a trace under a law seal (32 raw bytes); ValueError at the first line that is not a trace
+    line, counts the wrong event, or carries a head that is not the chain of the bytes before it. trace: its file, open
+    in binary mode, read line by line, since a long run's trace is many times the memory of its program."""
     head = hashlib.sha256(b"orlog-trace-0" + law).digest()
-    if data and not data.endswith(b"\n"):
-        raise ValueError("the trace's last line has no final newline")
     n = 0
-    for i, line in enumerate(data.split(b"\n")[:-1] if data else [], 1):
-        m = TRACE_LINE.fullmatch(line)
+    for i, line in enumerate(trace, 1):
+        if not line.endswith(b"\n"):
+            raise ValueError("the trace's last line has no final newline")
+        m = TRACE_LINE.fullmatch(line[:-1])
         if m is None:
             raise ValueError("trace line %d is not '<events> <kind> <clause> <payload hex or -> <head hex>'" % i)
         ev, kind, clause, payload, written = m.groups()
@@ -81,20 +83,18 @@ def receipt_fields(data):
 def verify(law_hex, run, backend, trace_path, receipt_path):
     try:
         with open(trace_path, "rb") as fh:
-            trace = fh.read()
+            n, head = chain(bytes.fromhex(law_hex), fh)
         with open(receipt_path, "rb") as fh:
-            receipt = fh.read()
-        n, head = chain(bytes.fromhex(law_hex), trace)
-        r = receipt_fields(receipt)
+            r = receipt_fields(fh.read())
     except (OSError, ValueError, UnicodeDecodeError) as e:
         return "BROKEN %s %s %s" % (backend, run, " ".join(str(e).split()))
     if r["backend"] != backend:
         return "BROKEN %s %s the receipt names the backend %s" % (backend, run, r["backend"])
     if r["law-seal"] != law_hex:
         return "BROKEN %s %s the receipt names another law seal" % (backend, run)
-    if (int(r["events"]), r["trace-head"]) != (n, head):
+    if (r["events"], r["trace-head"]) != (str(n), head):        # as text: int() raises over 4,300 digits
         return "BROKEN %s %s the receipt's head %s after %s events is not the trace's %s after %d" % (
-            backend, run, r["trace-head"][:16], r["events"], head[:16], n)
+            backend, run, r["trace-head"][:16], r["events"][:20], head[:16], n)
     return "VERIFIED %s %s %d %s" % (backend, run, n, head)
 
 
@@ -104,12 +104,12 @@ def known_answers():
     law = hashlib.sha256(b"law").digest()
     events = [(b"S", 1, b"hello\n"), (b"A", 2, struct.pack(">I", 0) + b"I" + struct.pack(">q", 42)),
               (b"R", 3, b"OVERFLOW")]
-    got = [chain(law, b"")[1]]
+    got = [chain(law, [])[1]]
     trace = b""
     for i, (kind, clause, payload) in enumerate(events, 1):
         trace += b"%d %s %d %s %s\n" % (i, kind, clause, payload.hex().encode("ascii"), KNOWN[i].encode("ascii"))
         try:
-            got.append(chain(law, trace)[1])
+            got.append(chain(law, io.BytesIO(trace))[1])
         except ValueError as e:
             got.append("BROKEN " + str(e))
     for i, h in enumerate(got):
@@ -122,7 +122,7 @@ def known_answers():
 def main(argv):
     if argv == ["--known-answers"]:
         return known_answers()
-    if len(argv) < 2 or (len(argv) - 2) % 3 or not HEX64.fullmatch(argv[0]) or not RUN.fullmatch(argv[1]):
+    if len(argv) < 5 or (len(argv) - 2) % 3 or not HEX64.fullmatch(argv[0]) or not RUN.fullmatch(argv[1]):
         print(__doc__.split("\n\n")[2])
         return 2
     law_hex, run, rest = argv[0], argv[1], argv[2:]

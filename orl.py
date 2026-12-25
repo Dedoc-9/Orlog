@@ -118,6 +118,9 @@ def cmd_court(a):
     if ref is None:
         print(w["mismatch_notes"][0]["detail"])
         return 3
+    if w["chain"].get("stopped"):           # no receipt can be read without its chain: the host's stop, no broken one
+        print("STOPPED-BY-HOST: %s" % w["chain"]["stopped"])
+        return 2
     try:
         ledger = read_ledger(a.ledger or DEFAULT_LEDGER)
     except LedgerBroken as e:               # fail closed: no reading of a broken ledger, never a traceback
