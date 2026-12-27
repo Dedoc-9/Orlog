@@ -79,6 +79,9 @@ any smoke byte or any plant verdict that differs on a re-run.
    `orl_test_refuse_hook(code, c)` (code NULL for finish). They do so after the 'R' event, the receipt and the
    closing of the files, and before `exit`. The harness's hook longjmps, so `setjmp.h` is in the harness only and
    the header uses only the seven allowed headers.
+   *Note (2026-12-24):* "seven", here and in the table above, is the count of 2026-10-25. Since DH-4 the header also
+   includes `<fenv.h>`, and on x86-64 `<xmmintrin.h>`, for the floating-point check at entry and only for it
+   (RUNTIME-SPEC section 1).
 2. **`static inline` for every function.** This was measured here. An unused plain `static` function in a header
    draws `-Wunused-function`, so a generated program that uses part of the runtime would not compile warning-free.
    An unused `static inline` function in a header draws nothing. The C header must therefore be `#include`d, not
@@ -120,6 +123,7 @@ any smoke byte or any plant verdict that differs on a re-run.
     statement ends and replaced buffers on each store, and the contract says so (RUNTIME-SPEC §4a). `orl_l_free`
     stays, and the generator does not call it. Its comment in `orlog_rt.h` ("the runtime never frees one") is stale,
     and is to be corrected with the header's next change, so that the recorded runs of this round stay of one header.
+    *(2026-12-24: corrected.)*
 
 ## Findings about the spec and numeric_ref
 
@@ -144,6 +148,8 @@ any smoke byte or any plant verdict that differs on a re-run.
    other exceptional cases, overflow to infinity, inf - inf, and 0 * inf, still rely on IEEE behaviour from the
    compiler and the hardware. The header checks only `FLT_EVAL_METHOD`, `FLT_RADIX`, `DBL_MANT_DIG`,
    `DBL_MAX_EXP`, `DBL_MIN_EXP` and `CHAR_BIT`.
+   *Note (2026-12-24):* since DH-4 it also tests the floating-point state a program starts in (RUNTIME-SPEC section 1),
+   which is not a test of IEEE behaviour throughout.
 7. **`orl_l_from(n, slots)` has no clause**, so a literal longer than 2^24 cannot refuse `LIST-TOO-LONG` (decision
    10). Claim cost overflow is unspecified (decision 12).
 8. **No release** for lists or texts: a generated loop that copies a list or takes a text grows without bound.
