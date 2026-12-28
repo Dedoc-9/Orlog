@@ -126,17 +126,37 @@ class Tok:
         return "%s:%s" % (self.kind, self.text)
 
 
+# a sign that the language does not have, and what is written in its place
+NO_SIGN = {"%": "there is no % sign: 10% is written 0.1, and a remainder 'x modulo y'"}
+
+
 def lex(s, line):
     toks, pos = [], 0
     while pos < len(s):
         m = TOKEN_RE.match(s, pos)
         if not m:
-            raise OrlogError("LEX", line, "cannot read %r" % s[pos:pos + 12])
+            raise OrlogError("LEX", line, "cannot read %r%s" % (
+                s[pos:pos + 12], ": " + NO_SIGN[s[pos]] if s[pos] in NO_SIGN else ""))
         kind = m.lastgroup
         if kind != "ws":
             toks.append(Tok(kind, m.group(kind), pos))
         pos = m.end()
     return toks
+
+
+def grouped(toks, at):
+    """What to say where the grammar stopped at a number whose digits commas group, 1,000 or 1,000,000.5; else ''."""
+    def joined(a, b, c):
+        return (a.kind == c.kind == "num" and b.text == "," and a.end == b.at and b.end == c.at
+                and "." not in a.text and len(c.text.split(".")[0]) == 3)
+    for k in range(max(0, at - 3), min(at + 1, len(toks) - 2)):
+        end = k
+        while end + 2 < len(toks) and joined(*toks[end:end + 3]):
+            end += 2
+        if end > k and len(toks[k].text) <= 3:
+            parts = [t.text for t in toks[k:end + 1]]
+            return "; a comma never groups digits: %s is written %s" % ("".join(parts), "".join(parts[::2]))
+    return ""
 
 
 def whole(digits):
@@ -449,8 +469,14 @@ class StmtParser:
 
     # -- statements
     def statement(self):
-        st = self.stmt_head(top=True)
-        self.expect_end()
+        try:
+            st = self.stmt_head(top=True)
+            self.expect_end()
+        except OrlogError as e:
+            help_ = grouped(self.t, self.i) if e.code == "SYNTAX" else ""
+            if not help_:
+                raise
+            raise OrlogError(e.code, e.line, e.msg + help_)
         if ast_depth(st) > AST_DEPTH_MAX:
             raise OrlogError("EXPRESSION-DEPTH", self.line, "a statement's expression tree is at most %d deep" %
                              AST_DEPTH_MAX)

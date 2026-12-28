@@ -1096,6 +1096,14 @@ def escape_rows():
 # same written as the message has it. "expected ',' but read '<= 10'" had told them what the parser wanted, not that. A
 # range stands in parentheses there: put as it is after a 'not' or beside an 'and' or an 'or', it is right.
 SLIPS = [
+    (["§1 Say 50% of 10."], "LEX", "there is no % sign: 10% is written 0.1, and a remainder 'x modulo y'",
+     ["§1 Say 0.5 times 10."]),
+    (["§1 Say 17 % 12."], "LEX", "a remainder 'x modulo y'", ["§1 Say 17 modulo 12."]),
+    (["§1 Say 1,000 minus 995."], "SYNTAX", "; a comma never groups digits: 1,000 is written 1000",
+     ["§1 Say 1000 minus 995."]),
+    (["§1 Let n be 5.", "§2 If n is less than 1,000,000.5, say n."], "SYNTAX",
+     "; a comma never groups digits: 1,000,000.5 is written 1000000.5",
+     ["§1 Let n be 5.", "§2 If n is less than 1000000.5, say n."]),
     (["§1 Let n be 5.", "§2 If 1 <= n <= 10, say n."], "SYNTAX",
      "a comparison has two sides, and '<= 10' begins a third: (1 <= x and x <= 10)",
      ["§1 Let n be 5.", "§2 If (1 <= n and n <= 10), say n."]),
@@ -1205,6 +1213,21 @@ def slip_rows():
     finally:
         SYNTAX.COMPARES = kept
     plant("a-message-that-does-not-help", len(bad) == 2, "with the parser blind to a second comparison: %s" % bad)
+    for name, attr, blind in (("a-percent-sign-unexplained", "NO_SIGN", {}),
+                              ("a-grouped-number-unexplained", "grouped", lambda toks, at: "")):
+        kept = getattr(SYNTAX, attr)
+        setattr(SYNTAX, attr, blind)
+        try:
+            bad = slips_missed(compile_bytes)
+        finally:
+            setattr(SYNTAX, attr, kept)
+        plant(name, len(bad) == 2, "without it: %s" % "; ".join(bad)[:200])
+    # and the number is said only where there is one: at the place where the grammar stopped, its groups of three whole
+    others = ("10,00", "1, 000", "1000,000", "the length of the list 1,000 and 2, 5", "5 5", "1.5,000")
+    told = {x: compile_bytes(prog("§1 Say %s." % x)).error for x in others}
+    wrong = ["%s: %s" % (x, e) for x, e in told.items() if e is None or "groups" in e.msg]
+    row(not wrong, "messages: digits that no comma groups in threes, and a list before the place refused, are not told of "
+        "a grouped number", "; ".join(wrong))
 
 
 def tiny_rows():
@@ -1230,6 +1253,47 @@ def tiny_rows():
     finally:
         SEMA.Analysis.gone = kept
     plant("a-lost-decimal-not-said", len(silent) == 2, "with the analysis silent both go unsaid: " + "; ".join(silent))
+
+
+def note_kind_rows():
+    """Two notes on what is right by the language and seldom meant: the root of a whole number, a loop that counts down."""
+    roots = [("Say the square root of 2.", 1), ("Say the square root of 2.0.", 0), ("Say the square root of 2 as a fixed.", 0),
+             ("Say the square root of 16 plus 0.5.", 1), ("Say the square root of (4 plus 5).", 1),
+             ("Say the square root of the square root of 81.", 2), ("Define r as the square root of 2.", 1)]
+    turns = [("from 5 to 1", 1), ("from 1 to 1", 0), ("from 1 to 5", 0), ("from -1 to -3", 1), ("from -3 to -1", 0),
+             ("from 1 to -1", 1), ("from n to 1", 0), ("from 3 minus 1 to 1", 0)]
+
+    def missed():
+        out = []
+        for text, want in roots:
+            c = compile_bytes(prog("§1 " + text))
+            got = [n for n in c.an.notes if n["note"] == "WHOLE-ROOT"] if c.ok else None
+            if got is None or len(got) != want or any("x as a fixed" not in n["rule"] for n in got):
+                out.append("%s: %s" % (text, c.error if got is None else len(got)))
+        c = compile_bytes(prog("§1 Decimals are floats.", "§2 Say the square root of 2."))
+        if [n["rule"].endswith("x as a float") for n in c.an.notes] != [True]:
+            out.append("with floats: %s" % c.an.notes)
+        for text, want in turns:
+            c = compile_bytes(prog("§1 Let n be 7.", "§2 For each i %s, do the following." % text, "§2.1 Say i."))
+            it = Interp(c.prog, c.an, c.law_seal, c.text_seal).run()
+            got = sum(n["note"] == "NO-TURN" for n in c.an.notes)
+            if got != want or want and it.out:      # it says that nothing runs: nothing does
+                out.append("%s: %d" % (text, got))
+        return out
+    row(not missed(), "front end: each square root of a whole number, and a loop whose written bounds give no turn, is "
+        "noted; the root of a decimal, a loop that runs and bounds that are not written numbers are not", "; ".join(
+            missed()))
+    for name, old, new in (
+            ("a-whole-root-not-said", 'if e.op == "sqrt" and ta == "int":', "if False:"),
+            ("a-loop-without-a-turn-not-said", "if lo is not None and hi is not None and lo > hi:", "if False:"),
+            ("a-loop-of-one-turn-said-to-have-none", "hi is not None and lo > hi:", "hi is not None and lo >= hi:")):
+        front = sys.modules["orlog.front"]
+        kept, front.Analysis = front.Analysis, planted("src/orlog/sema.py", [(old, new)]).Analysis
+        try:
+            bad = missed()
+        finally:
+            front.Analysis = kept
+        plant(name, bool(bad), "under the plant: " + "; ".join(bad)[:200])
 
 
 # ------------------------------------------------------------------ compile-time refusals
@@ -2877,6 +2941,55 @@ def run_words_rows(workdir, backends):
             ("a-refused-line-miscounted", [(" + (comp.canon.lead if comp.canon.text is not None else 0)\n", "\n")], 5)):
         bad = unsaid(planted("orl.py", away))
         plant(name, len(bad) == n, "%d of 6: %s" % (len(bad), "; ".join(b[:80] for b in bad[:3])))
+
+
+def conflict_words_rows(workdir):
+    """orl.py run and court: under a RULE-CONFLICT the rule, its two values and the clauses that give them; and in the
+    court a premise that is a definition and that the claim does not reach."""
+    laws = {
+        "two": (["§1 Define the fee as 5.", "§2 Define the fee as 7.", "§3 Say the fee."],
+                "'fee' has two values here: 5 by §1 and 7 by §2; "),
+        "third": (["§1 Let n be 3.", "§2 Define rate as 0.5.", "§3 Define rate as n divided by 6.0.",
+                   "§4 Define rate as 0.25, provided that n is odd.", "§5 Say rate."],
+                  "'rate' has two values here: 0.5 by §2 and 0.25 by §4; "),
+        "beaten": (["§1 Define word as \"a\".", "§2 Notwithstanding §1, define word as \"%s\"." % ("b" * 70),
+                    "§3 Define other as 1.", "§4 Define word as \"c\", unless false.", "§5 Say word."],
+                   "'word' has two values here: %s ... by §2 and c by §4; " % ("b" * 60)),
+        "same": (["§1 Define fee as 5.", "§2 Define fee as 4 plus 1.", "§3 Say fee."], None)}
+    premises = [("§1", "none"), ("§1 and §2", "§2"), ("§2, §3 and §4", "§2, §3"), ("§4 and §5", "none")]
+    told = "    named_not_reached %s: named as a premise, and the condition does not depend on it"
+
+    def missed(orl=None, court=None):
+        out = []
+        path = os.path.join(workdir, "conflict-words.orl")
+        for name, (lines, want) in laws.items():
+            with open(path, "wb") as fh:
+                fh.write(prog(*lines))
+            for cmd in ("run", "court"):
+                said = orl_cli(cmd, path, "--backends", "python", "--workdir", workdir, orl=orl)[1]
+                got = [x for x in said.splitlines() if x.startswith("    the rule ")]
+                if len(got) != (want is not None) or got and want not in got[0]:
+                    out.append("%s %s: %s" % (cmd, name, got))
+        for given, idle in premises:
+            with open(path, "wb") as fh:
+                fh.write(prog("§1 Let a be 1.", "§2 Let b be 2.", "§3 Define c as 3.", "§4 Define d as a.",
+                              "§5 We claim that a is positive, by computation, given §1.",
+                              "§6 We claim that a plus d is 2, by computation, given %s." % given))
+            said = orl_cli("court", path, "--backends", "python", "--workdir", workdir, orl=orl, court=court)[1]
+            got = [x for x in said.splitlines() if x.startswith("    named_not_reached")]
+            if got != ([] if idle == "none" else [told % idle]):
+                out.append("given %s: %s" % (given, got))
+        return out
+    bad = missed()
+    row(not bad, "orl.py run and court: a conflict names its rule, the first value and the one that differs, each with its "
+        "clause; the court names a definition given as a premise that the condition does not depend on, and no other",
+        "; ".join(bad)[:500])
+    for name, kw, n in (
+            ("a-conflict-without-its-values", dict(orl=planted("orl.py", [("    if ref.conflict:\n", "    if False:\n")])), 6),
+            ("an-idle-premise-not-said", dict(court=planted(COURT_PY, [("            if idle:\n", "            if False:\n")])), 2),
+            ("every-definition-called-idle", dict(court=planted(COURT_PY, [(' if c not in sl["reaches"]]', "]")])), 4)):
+        bad = missed(**kw)
+        plant(name, len(bad) == n, "%d answers wrong: %s" % (len(bad), "; ".join(bad)[:200]))
 
 
 def help_rows():
@@ -6145,9 +6258,11 @@ def main():
     reading_rows()
     escape_rows()
     tiny_rows()
+    note_kind_rows()
     slip_rows()
     order_rows()
     run_words_rows(workdir, backends)
+    conflict_words_rows(workdir)
     help_rows()
     console_rows(workdir)
     firewall_rows()

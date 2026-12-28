@@ -16,6 +16,16 @@ from .syntax import (OrlogError, Num, Str, BoolLit, Var, Bin, Un, Conv, Item, Le
                      RemoveLast, Decimals, BLOCK, whole)
 
 NUMERIC = ("int", "fix", "float")
+
+
+def written(e):
+    """The whole number that is written there, its minuses with it; None for anything else."""
+    if isinstance(e, Un) and e.op == "neg":
+        v = written(e.a)
+        return None if v is None else -v
+    return whole(e.text) if isinstance(e, Num) and "." not in e.text else None
+
+
 LOOP_NESTING_MAX = 16
 ELEMS = ("int", "fix", "float", "bool")
 # a text literal, or what a person reads as one number and the grammar as several: 1,000.50, 2026-12-24, 24-12-2026
@@ -184,6 +194,11 @@ class Analysis:
             self.enter_loop(c)              # its place first (SPEC §14)
             self.want(c, s.lo, "int")
             self.want(c, s.hi, "int")
+            lo, hi = written(s.lo), written(s.hi)
+            if lo is not None and hi is not None and lo > hi:
+                self.notes.append({"note": "NO-TURN", "clause": c.label, "literal": "from %d to %d" % (lo, hi),
+                                   "stored": "no turn at all", "rule": "a For each counts upward only, so nothing "
+                                   "under it runs"})
             self.scopes.append({})
             s.var = self.declare(c, s.name, "int", loop=True)
             self.block(c.children)
@@ -454,6 +469,11 @@ class Analysis:
             if e.op in ("neg", "abs", "sqrt"):
                 if ta not in NUMERIC:
                     self.err("TYPE", c, "'%s' takes a number" % e.op)
+                if e.op == "sqrt" and ta == "int":
+                    self.notes.append({"note": "WHOLE-ROOT", "clause": c.label, "literal": "the root of a whole number",
+                                       "stored": "a whole number, rounded down", "rule": "the square root of 2 is 1; "
+                                       "for a decimal root write 2.0, or convert first: x as a %s" % (
+                                           "float" if self.decimals == "floats" else "fixed")})
                 return ta
             if e.op == "trunc":
                 if ta not in ("fix", "float"):

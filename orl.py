@@ -62,11 +62,25 @@ def cmd_check(a):
     print("text-seal %s" % comp.text_seal)
     print("law-seal  %s (%s)" % (comp.law_seal, comp.seal_words))
     for n in comp.an.notes:
-        print("note %s §%s: %s %s as %s (%s)" % (n["note"], n["clause"], n["literal"], "read" if n["note"] == "READ-AS"
-                                                 else "stored", n["stored"], n["rule"]))
+        print("note %s §%s: %s" % (n["note"], n["clause"], note_words(n)))
     print("clauses %d, claims %d, line checks verified %d" % (len(comp.prog.clauses), len(comp.an.claims),
                                                                comp.prog.line_checks))
     return 0
+
+
+def note_words(n):
+    """A compile note: what is written, and what the language takes it for."""
+    return "%s %s as %s (%s)" % (n["literal"], "read" if n["note"] in ("READ-AS", "WHOLE-ROOT", "NO-TURN") else "stored",
+                                 n["stored"], n["rule"])
+
+
+def say_conflict(ref):
+    """Under a RULE-CONFLICT: the rule, and its two values by the clauses that give them."""
+    if ref.conflict:
+        name, two = ref.conflict
+        said = [(label, v.decode("utf-8")) for label, v in two]
+        print("    the rule '%s' has two values here: %s by §%s and %s by §%s; 'notwithstanding' would put one before the "
+              "other" % ((name,) + tuple(x for label, v in said for x in (v if len(v) <= 60 else v[:60] + " ...", label))))
 
 
 def say_notes(comp, door=True):
@@ -85,9 +99,8 @@ def say_notes(comp, door=True):
         said = ["NO-CLAUSE: the text has no clause, so nothing is run; were its line ends lost?"]
     said += ["%s at line %s, column %s: %s" % (e["rule"], e["line"], e["col"], e["reason"]) for e in comp.canon.events
              if e["cls"] == "NOTE" and e["rule"] != "JOINER-IN-FREE-TEXT" and door and line in (None, e["line"])]
-    said += ["%s at §%s: %s %s as %s (%s)" % (n["note"], n["clause"], n["literal"], "read" if n["note"] == "READ-AS"
-                                              else "stored", n["stored"], n["rule"])
-             for n in notes if n["note"] != "LITERAL-ROUNDED" and line in (None, at[n["clause"]])]
+    said += ["%s at §%s: %s" % (n["note"], n["clause"], note_words(n)) for n in notes
+             if n["note"] != "LITERAL-ROUNDED" and line in (None, at[n["clause"]])]
     seen = {}
     for s in said:
         kind = s.split(" ")[0]
@@ -152,6 +165,7 @@ def cmd_run(a):
             line += "\n    refused at §%s, line %d: %s" % (c.label, c.line + comp.canon.lead, c.text if len(c.text) <= 200
                                                          else c.text[:200] + " ...")
         print(line)
+        say_conflict(ref)
         say_notes(comp)
         for n in w["mismatch_notes"]:
             print("    NOTE %s" % json.dumps(n, sort_keys=True))
@@ -200,6 +214,7 @@ def cmd_court(a):
     # the run first: a refusal outside every claim, and a backend that did not build, were invisible in the reading
     # and the exit status (the reporting pass's finding 6)
     print("run %s" % p["summary"]["run"])
+    say_conflict(ref)
     print("integrity %s" % p["summary"]["integrity"])
     say_notes(comp)
     for what, path in (("ledger", a.ledger), ("registry", a.registry)):     # named, mistyped, and read as empty
@@ -209,6 +224,7 @@ def cmd_court(a):
         print("%s  %s" % (r["clause"], r["text"]))
         for k in ("channel", "integrity", "evaluation", "condition", "theorem", "ratification", "cost", "cost_reading",
                   "external_bits", "ground", "support", "cycle", "slice", "reaches", "undeclared", "declared_leaves",
+                  "named_not_reached",
                   "grounding", "grounded_by", "ground_premises", "claim_seal"):
             if k in r:
                 print("    %-13s %s" % (k, r[k]))

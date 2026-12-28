@@ -369,7 +369,8 @@ trustworthiness of Ørlǫg's ground is not auditable by reading code.
      on. A constant (a variable every definition of which is a Let, or a Set of a whole variable, reading no state)
      or a rule definition in that slice must be covered: by the claim's own clause, a clause it cites, a premise, or
      a premise's own slice. A premise may name such a definition (`given §1`), as a declared leaf: the claim's
-     ratification signs it by name, and it grounds nothing by itself. Anything else uncovered reads
+     ratification signs it by name, and it grounds nothing by itself. A definition that is named though the condition
+     does not depend on it is said so (`named_not_reached`), which changes no standing. Anything else uncovered reads
      UNDECLARED-DEPENDENCY, and what the slicer cannot compute reads UNRESOLVED; both withhold GROUNDED and nothing
      else. `orl.py court` prints both graphs, the declared one first. The plankton parable's §6 is the case: two
      constants nothing names. A constant written inline in an If (`If c, set k to 8.`) is asked for too, where the claim

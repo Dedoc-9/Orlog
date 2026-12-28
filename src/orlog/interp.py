@@ -120,6 +120,7 @@ class Interp:
         self.law_hex, self.text_hex = law_hex, text_hex
         self.budget = budget
         self.ops = 0
+        self.conflict = None
         self.env = {}
         self.head = hashlib.sha256(b"orlog-trace-0" + bytes.fromhex(law_hex)).digest()
         self.events = 0
@@ -471,7 +472,8 @@ class Interp:
         if not maximal:
             self.refuse("RULE-UNDEFINED", cid)
         vals = [self.eval(cid, c.stmt.expr) for c in maximal]
-        for v in vals[1:]:
-            if not (v == vals[0]):
+        for c, v in zip(maximal[1:], vals[1:]):
+            if not (v == vals[0]):      # for a person only: no receipt and no event holds the two values
+                self.conflict = (name, [(x.label, fmt(y, x.stmt.expr.type)) for x, y in ((maximal[0], vals[0]), (c, v))])
                 self.refuse("RULE-CONFLICT", cid)
         return vals[0]

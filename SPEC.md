@@ -84,7 +84,7 @@ Not reserved: `a`, `an`, `under`, `case`.
 | `Otherwise, S` · `Otherwise, do the following` | attaches to the immediately preceding sibling If/Unless chain without an otherwise yet, else `ORPHAN-OTHERWISE` |
 | `Otherwise, if C, [then] S` · `… do the following` | an else-if arm, same attachment rule |
 | `While C, at most N times, do the following` | N an integer literal, 1 ≤ N ≤ 2^62 |
-| `For each X from E to E, do the following` | Int bounds, inclusive; the bounds are `sum`-level expressions (§4) |
+| `For each X from E to E, do the following` | Int bounds, inclusive, counted upward; the bounds are `sum`-level expressions (§4). With the first above the last there is no turn; where both are written numbers, that is recorded as a NO-TURN note, a compile note that is not in the law |
 | `To <words>, do the following` | a procedure, top level only; its name is its words, lowercased and space-joined; a name may not begin with a statement word |
 | `Perform <name>` or the name alone as a statement | calls the procedure |
 | `It must hold that C` | a guard |
@@ -177,6 +177,8 @@ The types come from these rules:
   and `odd` take Int only. `zero`, `positive`, `negative`, `neg`, `abs` and `sqrt` take any number. `integer part of`
   takes Fix or Float and yields Int. `the binary exponent of` takes Float and yields Int; `scaled by 2 to the power`
   takes a Float on its left and an Int on its right and yields Float; neither promotes (§16).
+  - The root of an Int is an Int, rounded down (§8): the square root of 2 is 1, and that of 2.0 is not. Every root of
+    an Int is recorded as a WHOLE-ROOT note, a compile note that is not in the law.
 - **Equality.** `=`/`!=` also compare Bool with Bool and Text with Text.
 - **Concatenation.** `followed by` takes anything and yields Text.
 - **Conversions:**
