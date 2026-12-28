@@ -6165,6 +6165,30 @@ def arbiter_fault_rows(workdir, backends):
                            "and all(os.path.isfile(f) for f in a.files) else ():"))):
         ok, told = witnessed(planted("orl.py", [away]))
         plant(name, not ok, "under the plant: " + told[:230])
+    def given_too(orl=None):
+        """A file with a witness's name among the files to be read, spelled in another way: a shell's `laws/*` does that."""
+        there, got = os.path.join(workdir, "fault-given"), []
+        os.makedirs(there, exist_ok=True)
+        first, second = os.path.join(there, "x.orl"), os.path.join(there, "x.witness.json")
+        for path in (first, second):
+            with open(path, "wb") as fh:
+                fh.write(five)
+        said = os.path.join(there, ".", "x.witness.json")
+        code, _ = cli("run", first, said, os.path.join(there, "absent.orl"), "--witness", there, orl=orl)
+        with open(second, "rb") if os.path.exists(second) else io.BytesIO(b"gone") as fh:
+            got.append((code, fh.read() == five))
+        for _ in range(2):          # the first run writes x's witness over that law, and the second is given the witness
+            code, out = cli("run", first, said, "--witness", there, orl=orl)
+            got.append((code, "cannot use" not in out and os.path.exists(second)))
+        return got == [(1, True), (0, True), (1, True)], str(got)
+    ok, told = given_too()
+    row(ok, "orl.py run --witness: a file that it is asked to read is not removed as an older witness, however its path is "
+        "written; it is read, and where another file is not there it keeps its bytes", "" if ok else told)
+    for name, new in (("a-file-to-be-read-removed", "        if os.path.exists(old):    #"),
+                      ("a-file-to-be-read-known-by-its-spelling", "        if os.path.exists(old) and old not in a.files:    #")):
+        ok, told = given_too(planted("orl.py", [(
+            "        if os.path.exists(old) and os.path.normcase(os.path.realpath(old)) not in given:    #", new)]))
+        plant(name, not ok, "under the plant: " + told)
     ok, told = witnessed(module=planted(ARBITER_PY, [("    why = nothing_compared(w)\n", "    why = None\n")]))
     plant("a-witness-that-says-compared", not ok, "with the reason left out it certifies: " + told[told.index(
         "the receipt"):][:60])
