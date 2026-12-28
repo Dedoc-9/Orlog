@@ -230,7 +230,9 @@ and their evidence, gated on its exact tree (`Gated-Tree: 7a766f5e…` in 9de279
   `{python}` in their place since the push of 9de2792, with nothing else changed. The paths remain in history through 95dac79;
   whether to rewrite it is still his decision, so F42 stays open for history. `research/scripts-r1b/x.sh` was pointed at the repository (F36).
 - **The twin's readings**: it holds its own on the three probes settled against it (SPEC §14 items 6, 7, 9). Whether
-  its author adopts §14 is a fourth round's question.
+  its author adopts §14 was a fourth round's question. *(2026-12-28: that round took over §17 alone. Still open are §14,
+  §16 and the PREMISE-TARGET that §13 narrowed on 2026-12-06, so the twin refuses a claim that names a definition as its
+  premise.)*
 - **The twin's inputs**: `tests/make_twin_inputs.py` now writes 24, since examples/fall.orl joined the corpus after
   round 1, whose record covers 23. The tracked inputs keep the 23, with chaos's and leapfrog's notes updated.
   *(2026-12-24: it writes one for each program of the corpus, so more than 24 by now.)*

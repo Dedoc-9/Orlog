@@ -146,10 +146,11 @@ phrase  := "sum of" sum "and" sum | "product of" sum "and" sum | "quotient of" s
   - A conversion (`as …`, `rounded to …`, and `scaled by 2 to the power …`) belongs to the value directly before it, and
     is done before a phrase or a minus that stands in front: `the square root of 2 as a float` is the root of 2.0, and
     `the sum of 1 and 2 as a float` adds 1 and 2.0.
-  - `the length of X` is such a value itself, and so is what `scaled by 2 to the power k` gives, its power with its minus:
-    a conversion behind one of them takes all of it. `the length of xs as a fixed` converts the length, and
-    `6.0 scaled by 2 to the power -1 as an integer` is 3. Only where the power is itself a phrase does the conversion
-    belong to the last value of that phrase, as behind every phrase: write the scaling in parentheses there.
+  - `the length of X` is such a value itself, and so is what `scaled by 2 to the power k` gives, its power with its
+    minus: a conversion behind one of them takes all of it. `the length of xs as a fixed` converts the length, and
+    `6.0 scaled by 2 to the power -1 as an integer` is 3. Only where the power ends in a phrase other than `the length
+    of X`, with a minus in front of it or without, does the conversion belong to the last value of that phrase: write
+    the scaling in parentheses there.
 - **Read back.** A phrase or a conversion beside an operator takes what this grammar gives it, where a reader may expect
   more or less: `the absolute value of 3 minus 10` is -7. Such a clause is recorded as a READ-AS note, with parentheses
   around what was taken together: `(the absolute value of 3) minus 10`. That is a compile note; it is not in the law.
@@ -402,8 +403,8 @@ changed to meet the reading, rather than the reading chosen to meet the implemen
 **§3 and §5: oracles and their targets**
 - **30.** A certificate target has a smaller clause id than the claim. It is not a To, Define, Decimals or claim
   clause, and not absorbed. Clauses inside procedure bodies are allowed; their counters grow each run. It does not hold
-  the claim, as §17 item 2 says: it is neither a clause below which the claim stands, at any depth, nor an If or an Unless
-  in one of whose Otherwise clauses the claim stands, inline or in a block.
+  the claim, as §17 item 2 says: it is neither a clause below which the claim stands, at any depth, nor an If or an
+  Unless in one of whose Otherwise clauses the claim stands, inline or in a block.
 - **31.** Agreement targets are earlier clauses. Ref clause and ref cost are 0 0.
 - **32.** A premise is a clause whose own statement is a claim. It may be later than the claim, or the claim itself.
 - **33.** A reference to no clause is UNKNOWN-CLAUSE, everywhere.
@@ -851,12 +852,13 @@ bytes do not change.
    - The reason: a clause's cost counter grows when its statement ends (§7). A claim inside the statement asks for the
      cost of a run that has not ended. The court read `CLAUSE NOT RUN` for a clause that was running or, from its second
      run on, the cost of the runs before.
-   - A call needs no rule of its own. A claim in a procedure's body runs while the Perform and all that holds the Perform
-     are running, but a Perform stands after the whole definition (§5), so none of them is an earlier clause.
+   - A call needs no rule of its own. A claim in a procedure's body runs while the Perform and all that holds the
+     Perform are running, but a Perform stands after the whole definition (§5), so none of them is an earlier clause.
    - A clause that does not hold the claim is a target as before: an earlier clause of the same block, or, for a claim
      in an Otherwise, a clause inside an earlier arm. It need not have run: then its cost is 0, and the court reads
-     `CLAUSE NOT RUN`. (The word "executed" in §5 means a statement of its own: no definition, no claim, and no
-     `Otherwise` that belongs to an `If` before it. Whether the run reaches it is not asked.)
+     `CLAUSE NOT RUN`. (The word "executed" in §5 means a clause of a kind that §11 item 30 allows: no To, no Define,
+     no `Decimals are ...`, no claim, and no `Otherwise` that belongs to an `If` or an `Unless` before it. Whether the
+     run reaches it is not asked.)
 3. **A literal too long for any run is refused when compiling**, as `LITERAL-RANGE`.
    - A list literal of more than 2^24 items. Its items are checked first, in written order, then their common type, then
      their number. A Text or a list as an item is a fault of the common type (`TYPE`). The run's own bound is the same
@@ -868,9 +870,10 @@ bytes do not change.
      never enters the run, and no bound is set on it.
    - A list or a text of exactly 2^24 is accepted.
 
-The twin had the three before the reference did (`twin/NOTES-4.md`, `twin/REPORT-4.md`). Its 70 probes were worked by hand
-from this section, and the reference meets them all. The sentences here on calls, on an item's type, on `copies` and on a
-theorem's name were added after its report asked for them; the twin and the reference had taken each of them the same way.
+The twin had the three before the reference did (`twin/NOTES-4.md`, `twin/REPORT-4.md`). Its 70 probes were worked by
+hand from this section, and the reference meets them all. The sentences here on calls, on an item's type, on `copies`
+and on a theorem's name were added after its report asked for them; the twin and the reference had taken each of them
+the same way.
 
 ## 10. What the canonical text is
 
@@ -879,7 +882,8 @@ REPAIR, NOTE or REFUSE:
 - **Never changed:** text-literal contents.
 - **Repaired outside literals:** the blanks named in §12's table (the tab, NBSP and 15 others), line terminators, the
   BOM, and trailing spaces and blank lines. In code alone: the typographic variants of that table (curly delimiters and
-  apostrophes, two hyphens, U+2212, U+00D7, U+00F7, ≤ ≥ ≠), which a Note and a Title keep. In free text alone: NFC (§12).
+  apostrophes, two hyphens, U+2212, U+00D7, U+00F7, ≤ ≥ ≠), which a Note and a Title keep. In free text alone: NFC
+  (§12).
 - **Noted, the bytes kept:** in a text literal, a joiner, text that is not in NFC, a blank other than U+0020
   (SPACE-IN-LITERAL), and a character that shows nothing of its own, such as a variation selector
   (INVISIBLE-IN-LITERAL); in free text, a joiner.
