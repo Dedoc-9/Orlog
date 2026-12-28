@@ -148,7 +148,8 @@ phrase  := "sum of" sum "and" sum | "product of" sum "and" sum | "quotient of" s
     `the sum of 1 and 2 as a float` adds 1 and 2.0.
   - `the length of X` is such a value itself, and so is what `scaled by 2 to the power k` gives, its power with its minus:
     a conversion behind one of them takes all of it. `the length of xs as a fixed` converts the length, and
-    `6.0 scaled by 2 to the power -1 as an integer` is 3.
+    `6.0 scaled by 2 to the power -1 as an integer` is 3. Only where the power is itself a phrase does the conversion
+    belong to the last value of that phrase, as behind every phrase: write the scaling in parentheses there.
 - **Read back.** A phrase or a conversion beside an operator takes what this grammar gives it, where a reader may expect
   more or less: `the absolute value of 3 minus 10` is -7. Such a clause is recorded as a READ-AS note, with parentheses
   around what was taken together: `(the absolute value of 3) minus 10`. That is a compile note; it is not in the law.
@@ -854,8 +855,8 @@ bytes do not change.
      are running, but a Perform stands after the whole definition (§5), so none of them is an earlier clause.
    - A clause that does not hold the claim is a target as before: an earlier clause of the same block, or, for a claim
      in an Otherwise, a clause inside an earlier arm. It need not have run: then its cost is 0, and the court reads
-     `CLAUSE NOT RUN`. (The word "executed" in §5 means a statement that a run can reach as one of its own, not one that
-     every run reaches.)
+     `CLAUSE NOT RUN`. (The word "executed" in §5 means a statement of its own: no definition, no claim, and no
+     `Otherwise` that belongs to an `If` before it. Whether the run reaches it is not asked.)
 3. **A literal too long for any run is refused when compiling**, as `LITERAL-RANGE`.
    - A list literal of more than 2^24 items. Its items are checked first, in written order, then their common type, then
      their number. A Text or a list as an item is a fault of the common type (`TYPE`). The run's own bound is the same

@@ -36,11 +36,13 @@ output file, the receipt and refusals.
   Amended 2026-12-01 for status 4: DH-4. Added 2026-12-24: the generated Python program gives status 2 when a file
   cannot be opened or written, and for wrong usage; it does not look at the form of a seal argument. Amended 2026-12-28
   for status 6: until then C gave 3 for it, as for a misuse, and Python ended in a traceback with 1. The Python program
-  has it once its files are open. Before that CPython reads and compiles the program: where it gets no memory for this,
-  it ends with 1 and the one line `MemoryError`, and the arbiter reads that as the host's stop too; where it gets none to
-  start, it ends as any crash does. A Rust program that gets no memory is ended by Rust's library with the status of an
-  abort. The line which that library writes is not one that Rust promises, and we do not read it, so there is no such
-  status.)
+  has it from its first lines on. Before that CPython reads and compiles the program: where it gets no memory for this,
+  it ends with 1 and the one line `MemoryError`, and the arbiter reads that as the host's stop too. A program, C or
+  Python, that gets too little even to start ends as any crash does. A Rust program that gets no memory is ended by
+  Rust's library with the status of an abort. The line which that library writes is not one that Rust promises, and we
+  do not read it, so there is no such status. Status 6 says that the host gave no memory, not why: a program that by a
+  fault of its own asks for more than any host has, one that lost a list's bound say, ends with it too, on every host.
+  The arbiter's note then says whether the output it had written is the beginning of the reference's.)
 - **The floating-point state at entry (DH-4, added 2026-12-01).** `orl_init` and `Rt::init` check, before anything
   else and before any file is opened, that the state is the one the arithmetic assumes: rounding to nearest, ties to
   even; no flush-to-zero; no denormals-are-zero; no multiply and add fused; every floating-point exception masked.

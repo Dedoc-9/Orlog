@@ -601,7 +601,9 @@ Edition 1's list stands, and the court adds:
 - **A host stop is not a verdict.** STOPPED-BY-HOST names what the host stopped. The reference or the arbiter: its
   budget or its memory ran out, and nothing is held, no receipt and no refusal. A backend or the chain verifier: the
   wall clock ran out, the host did not start it, a C or a Python program got no memory and said so, or the verifier
-  died. All but the budget depend on the host.
+  died. All but the budget depend on the host. One thing is given up for this: a program that by a fault of its own asks
+  for more memory than any host has is read as stopped too, and not as dissenting. It agrees with nothing either: `run`
+  exits with 2, and the court holds no claim.
 
 ## 9. Forks for the owner (nothing decided here, except where marked)
 
