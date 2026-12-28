@@ -601,7 +601,8 @@ Edition 1's list stands, and the court adds:
   corpus by the reference oracle; it is the slice of the lowered program, so a dependence the lowering drops is not
   seen by it.
 - **A host stop is not a verdict.** STOPPED-BY-HOST names what the host stopped. The reference or the arbiter: its
-  budget or its memory ran out, and nothing is held, no receipt and no refusal. A backend or the chain verifier: the
+  budget or its memory ran out, and nothing is held, no receipt and no refusal. (Where the system kills `orl.py` itself
+  for want of memory, nothing is said at all: the shell's status is the only sign.) A backend or the chain verifier: the
   wall clock ran out, the host did not start it, a C or a Python program was refused memory and said so, or the verifier
   died. All but the budget depend on the host. One thing is given up for this: a C or a Python program that by a fault
   of its own asks for more memory than any host has is read as stopped too, and not as dissenting, whatever it had

@@ -172,6 +172,11 @@ With several files `run` exits with 3 before 2 before 1 before 5. The words on t
 A generated program that is started by itself has statuses of its own, 0 after a law's own refusal too
 (`RUNTIME-SPEC.md` section 1). A fault of `orl.py` itself ends in Python's traceback, which has status 1 too.
 
+`run --witness DIR` writes `DIR/NAME.witness.json` for `NAME.orl`. An older file of that name is removed first, also
+where the command then runs nothing, so that it does not stand for this run. It stays if it is itself one of the files
+to be read, or if the system does not say which file it is; if it cannot be removed, the command says so and runs
+nothing; and if the command line cannot be read, nothing is touched.
+
 ## 5. Environment
 
 - Seen in use: Windows 11, CPython 3.14.5, clang 22.1.8, rustc 1.96.1. No version is pinned.
