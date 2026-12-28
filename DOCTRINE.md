@@ -581,8 +581,9 @@ Edition 1's list stands, and the court adds:
     + the builder) × 2^24 bytes, and lists likewise with × 8. The bound is DECLARED in general and MEASURED for
     these programs. It covers texts and lists, not the stack, the code or the host's allocator.
   - A run that still exhausts memory does not finish. A C or a Python program then says so (status 6, RUNTIME-SPEC §1),
-    and the arbiter reads the host's stop, not a dissent (since 2026-12-28). A Rust program ends without memory as it
-    ends in a crash, so it is still reported as dissenting.
+    or CPython does while it reads the program, and the arbiter reads the host's stop, not a dissent (since 2026-12-28).
+    A Rust program ends without memory with the status of an abort, and a CPython with too little to start as a crash
+    does: both are still reported as dissenting.
 - **Which of two faults is reported.** SPEC §13 fixes it everywhere but in one place: within a statement, SYNTAX and
   the nesting part of EXPRESSION-DEPTH are met in the order of a left-to-right predictive reading of the grammar.
   That the reference parser is such a reader is DECLARED.

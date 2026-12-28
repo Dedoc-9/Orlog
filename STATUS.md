@@ -12,7 +12,8 @@
   statuses below;
 - SPEC §17 (v0.6, 2026-12-28): three refusals when compiling, with the twin's fourth round (70 probes, 43 met before the
   reference was changed and 70 after: `evidence/probes4-first-run.txt`, `evidence/probes4-run.txt`), and draft 10 of the
-  law format beside draft 9 (`research/rust-core/`).
+  law format beside draft 9 (`research/rust-core/`). The twin's report of that round names a fault of its own tool that
+  stays: `twin/probe_run.py --settled` never reads the run that a settled case gives.
 
 Below, "last push", "now" and every figure are of 2026-10-29.
 

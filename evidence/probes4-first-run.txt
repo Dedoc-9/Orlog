@@ -1,3 +1,5 @@
+# command: PYTHONHASHSEED=0 PYTHONUTF8=1 python -B tests/compare_probes.py --dir probes4
+# tree: 2a2ef05, by `git archive`: the twin has SPEC section 17's three refusals, the reference has none of them; Windows 11, CPython 3.14.5; 2026-12-28; exit 1
 DIFF c1-given-then-by (items ['§17 item 1']): §17's own example, in the wrong order
      refused: twin expects 'SYNTAX', reference gives None
 DIFF c1-inline-if-wrong-order (items ['§17 item 1', '§3']): a claim inside an If, parts exchanged

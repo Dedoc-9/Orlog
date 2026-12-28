@@ -35,8 +35,12 @@ output file, the receipt and refusals.
   contract, and none writes a receipt that claims one. (Amended 2026-10-25 to what both runtimes do: prosecutor F29.
   Amended 2026-12-01 for status 4: DH-4. Added 2026-12-24: the generated Python program gives status 2 when a file
   cannot be opened or written, and for wrong usage; it does not look at the form of a seal argument. Amended 2026-12-28
-  for status 6: until then C gave 3 for it, as for a misuse, and Python ended in a traceback with 1. A Rust program that
-  gets no memory is ended by its library as any crash is, with nothing to tell the two apart, so it has no such status.)
+  for status 6: until then C gave 3 for it, as for a misuse, and Python ended in a traceback with 1. The Python program
+  has it once its files are open. Before that CPython reads and compiles the program: where it gets no memory for this,
+  it ends with 1 and the one line `MemoryError`, and the arbiter reads that as the host's stop too; where it gets none to
+  start, it ends as any crash does. A Rust program that gets no memory is ended by Rust's library with the status of an
+  abort. The line which that library writes is not one that Rust promises, and we do not read it, so there is no such
+  status.)
 - **The floating-point state at entry (DH-4, added 2026-12-01).** `orl_init` and `Rt::init` check, before anything
   else and before any file is opened, that the state is the one the arithmetic assumes: rounding to nearest, ties to
   even; no flush-to-zero; no denormals-are-zero; no multiply and add fused; every floating-point exception masked.
@@ -195,9 +199,9 @@ ended. Now every heap text and list the C runtime makes has exactly one owner, a
   onto the temp stack. None of this is visible in an output or a receipt.
 - **Known fault (named 2026-12-28, not repaired).** A rule's body takes no mark of its own. So what a rule makes stays
   on the C program's temp stack until the statement that uses the rule ends, once for every use, where the Rust and the
-  Python program let go of it when the rule returns. The bound above counts a temporary once, so it does not hold for a
-  statement that uses a text-making rule many times. No output and no receipt changes; the run may need more memory than
-  the host has.
+  Python program let go of all but the rule's own value when the rule returns. The bound above counts a temporary once,
+  so it does not hold for a statement that uses a text-making rule many times. No output and no receipt changes; the run
+  may need more memory than the host has.
 
 Rust and Python own their values by scope (`Vec<u8>`, `Vec<i64>`, Python objects), and the scope of what a statement
 makes is the statement. The Rust program has a block between the mark and the release that declares the statement's

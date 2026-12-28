@@ -146,6 +146,9 @@ phrase  := "sum of" sum "and" sum | "product of" sum "and" sum | "quotient of" s
   - A conversion (`as …`, `rounded to …`, and `scaled by 2 to the power …`) belongs to the value directly before it, and
     is done before a phrase or a minus that stands in front: `the square root of 2 as a float` is the root of 2.0, and
     `the sum of 1 and 2 as a float` adds 1 and 2.0.
+  - `the length of X` is such a value itself, and so is what `scaled by 2 to the power k` gives, its power with its minus:
+    a conversion behind one of them takes all of it. `the length of xs as a fixed` converts the length, and
+    `6.0 scaled by 2 to the power -1 as an integer` is 3.
 - **Read back.** A phrase or a conversion beside an operator takes what this grammar gives it, where a reader may expect
   more or less: `the absolute value of 3 minus 10` is -7. Such a clause is recorded as a READ-AS note, with parentheses
   around what was taken together: `(the absolute value of 3) minus 10`. That is a compile note; it is not in the law.
@@ -398,8 +401,8 @@ changed to meet the reading, rather than the reading chosen to meet the implemen
 **§3 and §5: oracles and their targets**
 - **30.** A certificate target has a smaller clause id than the claim. It is not a To, Define, Decimals or claim
   clause, and not absorbed. Clauses inside procedure bodies are allowed; their counters grow each run. It does not hold
-  the claim, as §17 item 2 says: neither a clause below which the claim stands, at any depth, nor an If or an Unless one
-  of whose Otherwise clauses holds it.
+  the claim, as §17 item 2 says: it is neither a clause below which the claim stands, at any depth, nor an If or an Unless
+  in one of whose Otherwise clauses the claim stands, inline or in a block.
 - **31.** Agreement targets are earlier clauses. Ref clause and ref cost are 0 0.
 - **32.** A premise is a clause whose own statement is a claim. It may be later than the claim, or the claim itself.
 - **33.** A reference to no clause is UNKNOWN-CLAUSE, everywhere.
@@ -498,7 +501,7 @@ is read as. The self-test compares every code point, in each of the three places
 | U+2013–U+2015, dashes | `DASH-AMBIGUOUS` | kept | kept |
 | U+061C U+200E U+200F U+202A–U+202E U+2066–U+2069, bidi controls | `BIDI-CONTROL` | `BIDI-CONTROL` | `BIDI-CONTROL` |
 | U+200C U+200D, the joiners | `INVISIBLE-CHAR` | kept, `JOINER-IN-LITERAL` | kept, `JOINER-IN-FREE-TEXT` |
-| U+00AD U+180E U+200B U+2060–U+2064 U+FEFF | `INVISIBLE-CHAR` | `INVISIBLE-CHAR` | `INVISIBLE-CHAR` |
+| U+00AD U+180E U+200B U+2060–U+2064 U+FEFF (which is taken away as the byte-order mark where the file begins with it) | `INVISIBLE-CHAR` | `INVISIBLE-CHAR` | `INVISIBLE-CHAR` |
 | U+115F U+1160 U+3164 U+FFA0, Hangul fillers | `NON-ASCII-CODE` | `INVISIBLE-CHAR` | `INVISIBLE-CHAR` |
 | every other character of category Cf | `NON-ASCII-CODE` | `INVISIBLE-CHAR` | `INVISIBLE-CHAR` |
 | U+034F U+17B4 U+17B5 U+180B–U+180D U+180F U+2065 U+FE00–U+FE0F U+FFF0–U+FFF8 U+E0000 U+E0002–U+E001F U+E0080–U+E0FFF, which show nothing of their own | `NON-ASCII-CODE` | kept, `INVISIBLE-IN-LITERAL` | kept |
@@ -828,8 +831,9 @@ them in one of the two refused places was accepted before this amendment and is 
 
 Status: by the owner's ruling NV-4 (a) of 2026-12-25; in force from the merge that brought this section into the file.
 
-Three kinds of text that ran before are refused when compiling. None of them occurs in the repository's `.orl` files or
-among the 3,361 frozen COMPAT-0 texts. No new code is needed, and the law's bytes do not change.
+Three kinds of text that ran before are refused when compiling. None of the 485 `.orl` files that the repository held
+before this section, and none of the 3,361 frozen COMPAT-0 texts, is refused by it. No new code is needed, and the law's
+bytes do not change.
 
 1. **A claim's parts stand in their written order.** The form is §3's: the condition, then at most one `by`, then at
    most one `given` with all its references. A `by` after a `given`, and a second `given`, are `SYNTAX`, as a second
@@ -844,11 +848,14 @@ among the 3,361 frozen COMPAT-0 texts. No new code is needed, and the law's byte
      Unless, holds a claim also when one of the Otherwise clauses that it absorbed is the claim's own clause (the claim
      stands inline there) or holds it.
    - The reason: a clause's cost counter grows when its statement ends (§7). A claim inside the statement asks for the
-     cost of a run that has not ended, and the court read `CLAUSE NOT RUN` for a clause that was running.
+     cost of a run that has not ended. The court read `CLAUSE NOT RUN` for a clause that was running or, from its second
+     run on, the cost of the runs before.
    - A call needs no rule of its own. A claim in a procedure's body runs while the Perform and all that holds the Perform
      are running, but a Perform stands after the whole definition (§5), so none of them is an earlier clause.
    - A clause that does not hold the claim is a target as before: an earlier clause of the same block, or, for a claim
-     in an Otherwise, a clause inside an earlier arm.
+     in an Otherwise, a clause inside an earlier arm. It need not have run: then its cost is 0, and the court reads
+     `CLAUSE NOT RUN`. (The word "executed" in §5 means a statement that a run can reach as one of its own, not one that
+     every run reaches.)
 3. **A literal too long for any run is refused when compiling**, as `LITERAL-RANGE`.
    - A list literal of more than 2^24 items. Its items are checked first, in written order, then their common type, then
      their number. A Text or a list as an item is a fault of the common type (`TYPE`). The run's own bound is the same
@@ -869,9 +876,9 @@ theorem's name were added after its report asked for them; the twin and the refe
 The door ([`src/orlog/canon.py`](src/orlog/canon.py)) maps raw bytes to canonical text and records every action as
 REPAIR, NOTE or REFUSE:
 - **Never changed:** text-literal contents.
-- **Repaired outside literals:** the blanks and the typographic variants, each named in §12's table (curly delimiters
-  and apostrophes, the tab, NBSP and 15 other blanks, two hyphens, U+2212, U+00D7, U+00F7, ≤ ≥ ≠), NFC in free text only
-  (§12), line terminators, the BOM, and trailing spaces and blank lines.
+- **Repaired outside literals:** the blanks named in §12's table (the tab, NBSP and 15 others), line terminators, the
+  BOM, and trailing spaces and blank lines. In code alone: the typographic variants of that table (curly delimiters and
+  apostrophes, two hyphens, U+2212, U+00D7, U+00F7, ≤ ≥ ≠), which a Note and a Title keep. In free text alone: NFC (§12).
 - **Noted, the bytes kept:** in a text literal, a joiner, text that is not in NFC, a blank other than U+0020
   (SPACE-IN-LITERAL), and a character that shows nothing of its own, such as a variation selector
   (INVISIBLE-IN-LITERAL); in free text, a joiner.

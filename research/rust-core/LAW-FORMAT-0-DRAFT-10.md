@@ -13,6 +13,9 @@ and its example A.4."*
 - No reader has read draft 10 afresh.
 - Seen while changing it, and left as it is: SPEC §17 item 3 refuses a list literal of more than 2^24 items, and
   section 4 gives `(list …)` no greatest number.
+- Seen, and left as it is, because the owner's words name W12 for the certificate: the end of W12 asks that a `given`
+  label name a `claim`. Since 2026-12-06 (SPEC §13, DH-6) the front end also takes a premise that names a `let`, a `set`,
+  a `change` or a `define`. The checker of draft 9 refuses such a law with W12, as this draft would.
 
 **Everything else is draft 9's text, kept as it was.** Up to section 0, "this draft" means draft 9.
 
@@ -429,12 +432,12 @@ So a rule's value is checked once, where it is written, and never at the places 
 
 **Cost counters** *[G12]*. A clause named by a certificate has a cost counter. The counter grows when that clause's
 statement, run as one clause of a sequence, **ends**: it grows by the operations counted from that statement's start
-(SPEC §7, "afterwards"). Until then it stands as it was. No claim asks for it before then: W12 refuses a certificate
-that names a clause that holds the claim *[NV-4]*. (Until draft 9 a claim inside the clause's own body read the counter as
-it stood before the statement began.) A clause that runs again adds to its counter at each end (appendix A.4: the claim
-behind the inner loop reads 6 and then 12, the claim after both loops 12). An absorbed
-clause is never run as a member of a sequence, and an inline statement is not a clause, so neither has a counter of its
-own. (W12 forbids a certificate to name an absorbed clause.)
+(SPEC §7, "afterwards"). Until then it stands as it was, at 0 if the clause has never run. No claim asks for it while
+that statement runs: W12 refuses a certificate that names a clause that holds the claim *[NV-4]*. (Until draft 9 a claim
+inside the clause's own body read the counter as it stood before the statement began.) A clause that runs again adds to
+its counter at each end (appendix A.4: the claim behind the inner loop reads 6 and then 12, the claim after both loops
+12). An absorbed clause is never run as a member of a sequence, and an inline statement is not a clause, so neither has a
+counter of its own. (W12 forbids a certificate to name an absorbed clause.)
 
 **The operation count** *[R7-E4, V9]*. `ops` is an unbounded count, as the reference's is: it never saturates at
 2^64−1 and never wraps, though no run reaches 2^64 operations in its time limit. In his words: *"The core must preserve
