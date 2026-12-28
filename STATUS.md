@@ -7,7 +7,9 @@
   all, receipts bound to their event chains, a folder for each run, the floating-point state checked at entry, a kind
   for each ground (rule R9), and what a claim's condition can depend on (rule R10);
 - two programs more in `examples/` (`jump.orl`, `stepwalk.orl`, with `research/jump/` and `research/stepwalk/`),
-  `research/rust-core/`, `tools/observe/` and the discipline for pull requests (`docs/engineering/release/`).
+  `research/rust-core/`, `tools/observe/` and the discipline for pull requests (`docs/engineering/release/`);
+- what `orl.py` exits with: one table, in AGENTS.md section 4a (2026-12-28), which goes before the sentences on exit
+  statuses below.
 
 Below, "last push", "now" and every figure are of 2026-10-29.
 

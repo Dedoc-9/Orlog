@@ -2872,7 +2872,7 @@ def run_words_rows(workdir, backends):
         "; ".join(bad))
     for name, away, n in (
             ("a-refusal-without-its-notes", [
-                ("            say_notes(comp)\n            worst", "            worst"),
+                ("            say_notes(comp)\n            write_witness", "            write_witness"),
                 ("        say_notes(comp)\n        return 1\n    if ref", "        return 1\n    if ref")], 4),
             ("a-refused-line-miscounted", [(" + (comp.canon.lead if comp.canon.text is not None else 0)\n", "\n")], 5)):
         bad = unsaid(planted("orl.py", away))
@@ -3538,7 +3538,7 @@ def firewall_rows():
 ORL = planted("orl.py", [])                    # orl.py as a module, so its printed reading can be read in process
 COURT_PY, ARBITER_PY = "src/orlog/court.py", "src/orlog/arbiter.py"
 HELD = '        held = hit is None and r["evals"] > 0 and r["trues"] == r["evals"] and agreed\n'
-AGREE_CORE = 'ok = (r.get("receipt") is not None and receipt_core(r["receipt"]) == ref_core and ref_core is not None'
+AGREE_CORE = 'ok = (r.get("receipt") is not None and ref_core is not None and receipt_core(r["receipt"], b) == ref_core'
 AGREE_COND = 'and r.get("out") == bytes(ref.out) and r.get("exit") == 0)'
 PY_RECEIPT = r'fh.write(("\n".join(lines) + "\n").encode("ascii"))'
 PY_FINISH = '        self._receipt("COMPLETED")\n        _sys.exit(0)'
@@ -3548,6 +3548,8 @@ PY_MUTANTS = {          # a Python backend that breaks one agreement condition, 
     "a receipt without its final LF": (PY_RECEIPT, r'fh.write(("\n".join(lines)).encode("ascii"))'),
     "a receipt with a second backend line": (
         PY_RECEIPT, r'fh.write(("\n".join(lines[:2] + ["backend extra"] + lines[2:]) + "\n").encode("ascii"))'),
+    "a receipt in another backend's name": (
+        PY_RECEIPT, r'fh.write(("\n".join(lines[:1] + ["backend rust"] + lines[2:]) + "\n").encode("ascii"))'),
     "an exit status of 5 after a whole run": (PY_FINISH, '        self._receipt("COMPLETED")\n        _sys.exit(5)'),
     "bytes added to its output after the receipt": (PY_CLOSE, '        self.out.write(b"planted extra bytes\\n")\n' +
                                                     PY_CLOSE),
@@ -3780,6 +3782,10 @@ def reporting_rows(arb, workdir, backends):
         plant("arbiter-lenient-receipts (in the verdict)", len(passed) == 3, "with the pre-E7 comparison (lines split "
               "on any line end, every backend line dropped) put back in the verdict, %d of the 3 framing mutants read "
               "NONE, so their rows fail" % len(passed))
+        any_name = planted(ARBITER_PY, [(AGREE_CORE, AGREE_CORE.replace('r["receipt"], b)', 'r["receipt"])'))]).Arbiter
+        plant("receipt-in-any-name", arbitrate_mutant(any_name, "a receipt in another backend's name")[
+            "dissent_kind"] == "NONE", "with any name taken in its second line, the Python program's receipt in Rust's "
+              "name reads NONE, so its row fails")
         no_exit = planted(ARBITER_PY, [(AGREE_COND, 'and r.get("out") == bytes(ref.out))')]).Arbiter
         plant("agreement-ignores-exit", arbitrate_mutant(no_exit, "an exit status of 5 after a whole run")[
             "dissent_kind"] == "NONE", "without the exit condition the backend that exits 5 reads NONE, so its row "
@@ -4304,8 +4310,8 @@ def receipt_rows(arb, workdir, backends):
                                 "--workdir", workdir)
         finally:
             ORL.Arbiter = saved
-        row(code == 1 and out.startswith("RECEIPT-BROKEN in the python receipt: its last line has no final newline"),
-            "orl.py court over a Python backend whose receipt has no final newline prints RECEIPT-BROKEN and exits 1, "
+        row(code == 2 and out.startswith("RECEIPT-BROKEN in the python receipt: its last line has no final newline"),
+            "orl.py court over a Python backend whose receipt has no final newline prints RECEIPT-BROKEN and exits 2, "
             "no traceback and no reading (DH-2)", "%s %s" % (code, out[:160]))
 
 
@@ -5284,14 +5290,14 @@ def arbiter_fault_rows(workdir, backends):
             def build(self, backend, *a, **kw):
                 return arbiter_cls.build(self, "python", *a, **kw)
         src = mutate("python", ARB.generate("python", Lowered(comp)))
-        return Pair(workdir, backends=("python", "c99"), mutate=lambda b, s: src).arbitrate(five, "fault")[1][
-            "dissent_kind"]
+        named = lambda b, s: src.replace('Rt("python", ', 'Rt("%s", ' % b)      # each receipt in its own backend's name
+        return Pair(workdir, backends=("python", "c99"), mutate=named).arbitrate(five, "fault")[1]["dissent_kind"]
     fails = spoilt((PY_FINISH, PY_FINISH.replace("_sys.exit(0)", "_sys.exit(7)")))
     wrong = spoilt((say, "        line = line.replace(b'12', b'13')\n" + say))
     kinds = pair(Arbiter, fails), pair(Arbiter, wrong)
     row(kinds == ("BACKEND-DISSENT", "REFERENCE-DISSENT"), "arbiter: two backends that wrote the reference's bytes and "
         "exited 7 are BACKEND-DISSENT; two that agree on another output are REFERENCE-DISSENT", "%s, %s" % kinds)
-    loose = planted(ARBITER_PY, [('\n                and all(r.get("exit") == 0 for r in rs))\n', ")\n")])
+    loose = planted(ARBITER_PY, [('\n                and all(r.get("exit") == 0 for r in rs.values()))\n', ")\n")])
     kind = pair(loose.Arbiter, fails)
     plant("failed-programs-stand-together", kind == "REFERENCE-DISSENT", "without the exit condition the two failed "
           "programs read %s, though each wrote what the reference wrote" % kind)
@@ -5695,15 +5701,118 @@ def arbiter_fault_rows(workdir, backends):
                                                             "open(_sys.argv[3], 'wb').write(d[:-2] + b'x\\n')"))}
 
     def broken_ok(orl=None):
-        got = {k: (cli("run", held_law, orl=orl, mutate=m)[1], cli("court", held_law, orl=orl, mutate=m)[1])
+        got = {k: (cli("run", held_law, orl=orl, mutate=m), cli("court", held_law, orl=orl, mutate=m))
                for k, m in chains.items()}
-        return all("agree [python]" in r and "\n    CHAIN BROKEN python " in r and c.startswith("RECEIPT-BROKEN")
-                   for r, c in got.values()), got["never written"][0].strip()
+        return all(rc == cc == 2 and "agree [python]" in r and "\n    CHAIN BROKEN python " in r
+                   and c.startswith("RECEIPT-BROKEN") for (rc, r), (cc, c) in got.values()), "exits %s; %s" % (
+                       [(r[0], c[0]) for r, c in got.values()], got["never written"][0][1].strip())
     ok, told = broken_ok()
-    row(ok, "orl.py run: where the bytes agree and the verifier finds a trace missing or wrong, the run says CHAIN "
-        "BROKEN for that backend, whose receipt orl.py court then refuses", "" if ok else told)
+    row(ok, "orl.py run and court: where the bytes agree and the verifier finds a trace missing or wrong, the run says "
+        "CHAIN BROKEN for that backend, whose receipt the court then refuses, and both exit 2", "" if ok else told)
     ok, told = broken_ok(planted("orl.py", [('            if not x.startswith("VERIFIED "):\n', "            if False:\n")]))
     plant("run-silent-over-a-broken-chain", not ok, "without the line 'run' prints only: " + told)
+    ok, told = broken_ok(planted("orl.py", [('                print("    CHAIN %s" % x)\n                worst = max(worst, 2)\n',
+                                             '                print("    CHAIN %s" % x)\n')]))
+    plant("run-exits-0-over-a-broken-chain", not ok, "as it was before 2026-12-28: " + told.split(";")[0])
+
+    # 14. the witness of a run in which nothing was compared, and an older witness of that name
+    class Halting(Arbiter):
+        def arbitrate(self, raw, name="program"):
+            if name == "fault-last":
+                raise RuntimeError("planted: orl.py ends here")
+            return Arbiter.arbitrate(self, raw, name)
+    wit = os.path.join(workdir, "fault-witness")
+    laws = {"fault-refused": prog("§1 Let power be 5."), "fault-runs": five, "fault-last": five}
+    for name, src in laws.items():
+        with open(os.path.join(workdir, name + ".orl"), "wb") as fh:
+            fh.write(src)
+
+    def witnessed(orl=None, module=ARB):
+        """[(status, claim class, first words of what the witness certifies)], and whether an older one was left."""
+        got = []
+        cases = [("fault-refused", {}), ("fault-runs", dict(ops_budget=2)), ("fault-runs", dict(arbiter=Unbuilt)),
+                 ("fault-runs", {}), ("fault-last", dict(arbiter=Halting))]
+        for name, kw in cases:
+            path = os.path.join(wit, name + ".witness.json")
+            os.makedirs(wit, exist_ok=True)
+            with open(path, "wb") as fh:
+                fh.write(b"{}")
+            m = orl or planted("orl.py", [])
+            m.witness_artifact = module.witness_artifact
+            code = cli("run", os.path.join(workdir, name + ".orl"), "--witness", wit, orl=m, **kw)[0]
+            if not os.path.exists(path):
+                got.append((code, "none", ""))
+                continue
+            with open(path, "rb") as fh:
+                art = json.loads(fh.read().decode("ascii"))
+            got.append((code, "an older one", "") if not art else (
+                code, art["claim_class"], " ".join(art["validity_scope"]["certifies"][0].split(" ")[:9])))
+        nothing, some = "orlog_nothing_compared", "orlog_cross_backend_agreement_only"
+        return got == [
+            (1, nothing, "nothing was compared: the text was refused when compiling"),
+            (3, nothing, "nothing was compared: the host stopped the reference before"),
+            (2, nothing, "nothing was compared: no backend's run was there to"),
+            (0, some, "the receipt and the output of each backend named"),
+            ("TRACEBACK RuntimeError", "none", "")], str(got)
+    ok, told = witnessed()
+    row(ok, "orl.py run --witness: of a refused text, of a run whose reference the host stopped and of one whose backends "
+        "did not build there is a witness, which says that nothing was compared and why; an older witness of that name "
+        "is gone even where the command itself fails", "" if ok else told)
+    for name, away in (("no-witness-of-a-refused-text", ("            write_witness(a, name, w)\n            worst = max("
+                                                         "worst, 1)\n", "            worst = max(worst, 1)\n")),
+                       ("no-witness-of-a-stopped-run", ("            write_witness(a, name, w)\n            worst = max("
+                                                        "worst, 3)\n", "            worst = max(worst, 3)\n")),
+                       ("an-older-witness-left", ("        for name in names:                  # an older",
+                                                  "        for name in ():                     # an older"))):
+        ok, told = witnessed(planted("orl.py", [away]))
+        plant(name, not ok, "under the plant: " + told[:230])
+    ok, told = witnessed(module=planted(ARBITER_PY, [("    why = nothing_compared(w)\n", "    why = None\n")]))
+    plant("a-witness-that-says-compared", not ok, "with the reason left out it certifies: " + told[told.index(
+        "the receipt"):][:60])
+
+    # 15. a program that got no memory: C and Python say so, and that is the host's stop, not a dissent
+    none_left = ("        self.out.write(line)\n", "        raise MemoryError\n")
+    joins = prog("§1 Let a be \"x\".", "§2 Set a to a followed by \"y\".", "§3 Say a.",
+                 "§4 We claim that a is \"xy\", by computation.")
+    joins_at = os.path.join(workdir, "fault-joins.orl")
+    with open(joins_at, "wb") as fh:
+        fh.write(joins)
+    c_alloc = "    void *p = malloc(n ? n : 1);\n    if (p == NULL) orl__no_memory();\n"
+
+    def c_spoilt(new):
+        def m(b, src):
+            if b != "c99":
+                return src
+            if src.count(c_alloc) != 1:
+                raise AssertionError("the allocation's anchor occurs %d times" % src.count(c_alloc))
+            return src.replace(c_alloc, new)
+        return m
+    spent = [("python", spoilt(none_left))] + [("c99", c_spoilt("    void *p = NULL;\n    (void)n;\n"
+                                                                "    orl__no_memory();\n"))] * ("c99" in backends)
+
+    def no_memory(arbiter_cls=Arbiter, alter=lambda src: src):
+        got = []
+        for b, m in spent:
+            opts = dict(arbiter=lambda wd, backends=None, mutate=None, b=b, m=m, **kw: arbiter_cls(
+                wd, backends=(b,), mutate=lambda x, src: alter(m(x, src))))
+            (r, ro), (c, co) = cli("run", joins_at, **opts), cli("court", joins_at, **opts)
+            got.append((b, r, c, "STOPPED-BY-HOST  stopped by the host [%s]" % b in ro and "the program got no memory" in ro
+                        and "integrity INCOMPLETE (stopped by the host: %s)" % b in co, ro.split("dissent ")[1].split("\n")[0]))
+        return all((r, c, said) == (2, 2, True) for _, r, c, said, _ in got), str(got)
+    ok, told = no_memory()
+    row(ok, "arbiter: a %s program that got no memory ends with status 6 and one line, and is read as the host's stop, "
+        "neither agreeing nor dissenting; run and court exit 2" % " and a ".join(
+            {"python": "Python", "c99": "C"}[b] for b, _ in spent), "" if ok else told)
+    ok, told = no_memory(planted(ARBITER_PY, [("                if out_of_memory(r):\n", "                if False:\n")]).Arbiter)
+    plant("no-memory-read-as-a-dissent", not ok, "with its status not read, the run says: " + told)
+    ok, told = no_memory(alter=lambda src: src.replace("    if issubclass(kind, MemoryError):\n", "    if False:\n").replace(
+        'fputs("orlog: out of memory\\n", stderr);\n    exit(6);', 'fputs("orlog: out of memory\\n", stderr);\n    exit(3);'))
+    plant("no-memory-without-a-status", not ok, "with the status that a misuse has, or a traceback's: " + told)
+    if "c99" in backends:
+        w = Arbiter(workdir, backends=("c99",), mutate=c_spoilt("    void *p = NULL;\n    orl__fatal(\"planted\");\n"
+                                                                "    (void)n;\n")).arbitrate(joins, "fault")[1]
+        row(w["dissent_kind"] == "BACKEND-DISSENT" and w["backends"]["c99"]["exit"] == 3, "arbiter: a C program that ends "
+            "over a misuse of its runtime still exits 3 and is still a dissent", w["dissent_kind"])
 
 
 def command_rows(workdir):
@@ -5910,11 +6019,11 @@ def command_rows(workdir):
         code, out, _ = said("run", *pair, "--witness", wit, *run_opts, orl=orl)
         left = os.listdir(wit) if os.path.isdir(wit) else []
         free = said("run", *pair, *run_opts, orl=orl)[0]
-        return code == 1 and "nothing was run" in out and not left and free == 0, "exit %s, %d witness for 2 laws" % (
+        return code == 2 and "nothing was run" in out and not left and free == 0, "exit %s, %d witness for 2 laws" % (
             code, len(left))
     ok, told = both_kept()
     row(ok, "orl.py run: two law files of one name are refused with --witness before anything runs, since one witness "
-        "would replace the other; without it they run", "" if ok else told)
+        "would replace the other: the command line is wrong, exit 2; without it they run", "" if ok else told)
     ok, told = both_kept(planted("orl.py", [("    if a.witness and len(set(", "    if False and len(set(")]))
     plant("one-witness-replaces-another", not ok, "without the check: " + told)
     real, os.path.normcase = os.path.normcase, str.lower        # as Windows has it, so that every host runs this

@@ -10,6 +10,10 @@
                         [--certificate SHA256:NAME] [--ledger PATH]        a person's act
   python orl.py ratify-theorem NAME --note TEXT [--ledger PATH]            a person's act
   python orl.py ratify-certificate --record ID --note TEXT [--registry PATH] [--ledger PATH]   a person's act
+
+Exit status, for a script that calls it (AGENTS.md section 4a has the table): 0 all agreed; 1 the text is refused, a
+file cannot be read, a ledger or a registry is broken, or nothing was written; 2 something did not agree or was not
+verified, or the command line is wrong; 3 the host stopped the reference or the comparison.
 """
 import argparse
 import errno
@@ -95,12 +99,30 @@ def say_notes(comp, door=True):
         print("    NOTE and %s more: orl.py check prints each" % ", ".join(more))
 
 
+def witness_path(a, name):
+    return os.path.join(a.witness, name + ".witness.json")
+
+
+def write_witness(a, name, w):
+    """One run's witness, if one was asked for: also of a text that was refused and of a run that the host stopped,
+    where it says that nothing was compared."""
+    if a.witness:
+        art = witness_artifact(w)
+        with open(witness_path(a, name), "wb") as fh:
+            fh.write(json.dumps(art, indent=1, sort_keys=True, ensure_ascii=True).encode("ascii"))
+
+
 def cmd_run(a):
     names = [os.path.splitext(os.path.basename(f))[0] for f in a.files]
     if a.witness and len(set(os.path.normcase(n) for n in names)) != len(names):
         print("two of these files have one name, and a witness is named after its file: nothing was run")
-        return 1
+        return 2
     raws = [read(f) for f in a.files]       # all of them first: a file that is not there is found before one runs
+    if a.witness:
+        os.makedirs(a.witness, exist_ok=True)
+        for name in names:                  # an older run's must not stand for this one, however this one ends
+            if os.path.exists(witness_path(a, name)):
+                os.remove(witness_path(a, name))
     wd = a.workdir or os.path.join(ROOT, "build", "runs")
     os.makedirs(wd, exist_ok=True)
     arb = Arbiter(wd, backends=a.backends or BACKENDS)
@@ -111,10 +133,12 @@ def cmd_run(a):
             print("%-18s REFUSED %s at line %s" % (name, w["refusal"]["code"], w["refusal"]["line"]))
             print("    " + w["refusal"]["message"])
             say_notes(comp)
+            write_witness(a, name, w)
             worst = max(worst, 1)
             continue
         if ref is None:                     # the host's budget stopped the reference: no verdict, no receipt
             print("%-18s law %s  %s" % (name, comp.seal_words, w["mismatch_notes"][0]["detail"]))
+            write_witness(a, name, w)
             worst = max(worst, 3)
             continue
         line = "%-18s law %s  ref %s  agree [%s]  dissent [%s] %s" % (
@@ -134,13 +158,10 @@ def cmd_run(a):
         for x in w["chain"]["verifier"]:    # agreement does not look at the trace, and the court refuses a broken chain
             if not x.startswith("VERIFIED "):
                 print("    CHAIN %s" % x)
+                worst = max(worst, 2)
         if a.show:
             sys.stdout.write(bytes(ref.out).decode("utf-8"))
-        if a.witness:
-            os.makedirs(a.witness, exist_ok=True)
-            art = witness_artifact(w)
-            with open(os.path.join(a.witness, name + ".witness.json"), "wb") as fh:
-                fh.write(json.dumps(art, indent=1, sort_keys=True, ensure_ascii=True).encode("ascii"))
+        write_witness(a, name, w)
         if w["dissenting"] or w.get("build_failed") or w.get("stopped") or w.get("fpenv_broken"):
             worst = max(worst, 2)
     return worst
@@ -175,7 +196,7 @@ def cmd_court(a):
         p = panel(comp, w, ref.receipt(), ledger, registry=registry)
     except ReceiptBroken as e:              # fail closed: no reading over a broken receipt, never a traceback
         print(str(e))
-        return 1
+        return 2
     # the run first: a refusal outside every claim, and a backend that did not build, were invisible in the reading
     # and the exit status (the reporting pass's finding 6)
     print("run %s" % p["summary"]["run"])

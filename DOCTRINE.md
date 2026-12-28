@@ -577,7 +577,9 @@ Edition 1's list stands, and the court adds:
   - *The bound.* Live text is at most (text variables + the text temporaries along one chain of active statements
     + the builder) × 2^24 bytes, and lists likewise with × 8. The bound is DECLARED in general and MEASURED for
     these programs. It covers texts and lists, not the stack, the code or the host's allocator.
-  - A run that still exhausts memory does not finish, and the arbiter reports the C backend as dissenting.
+  - A run that still exhausts memory does not finish. A C or a Python program then says so (status 6, RUNTIME-SPEC §1),
+    and the arbiter reads the host's stop, not a dissent (since 2026-12-28). A Rust program ends without memory as it
+    ends in a crash, so it is still reported as dissenting.
 - **Which of two faults is reported.** SPEC §13 fixes it everywhere but in one place: within a statement, SYNTAX and
   the nesting part of EXPRESSION-DEPTH are met in the order of a left-to-right predictive reading of the grammar.
   That the reference parser is such a reader is DECLARED.
@@ -594,7 +596,8 @@ Edition 1's list stands, and the court adds:
   seen by it.
 - **A host stop is not a verdict.** STOPPED-BY-HOST names what the host stopped. The reference or the arbiter: its
   budget or its memory ran out, and nothing is held, no receipt and no refusal. A backend or the chain verifier: the
-  wall clock ran out, the host did not start it, or the verifier died. All but the budget depend on the host.
+  wall clock ran out, the host did not start it, a C or a Python program got no memory and said so, or the verifier
+  died. All but the budget depend on the host.
 
 ## 9. Forks for the owner (nothing decided here, except where marked)
 

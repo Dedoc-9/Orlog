@@ -29,11 +29,14 @@ output file, the receipt and refusals.
 - **Both:** files opened in binary mode; output and receipt written with LF only; no locale, no clock, no
   environment variable read, no randomness. Exit status 0 for a completed or refused run. Otherwise, with a message
   on stderr: 2 when a file cannot be opened or written (both runtimes), and in Rust also for wrong usage or a seal
-  argument that is not 64 hex digits; 3 in C for a misuse of the runtime by the generated code or an allocation that
-  fails; 4 in both when the floating-point state at entry is refused (below). None of these is a refusal of the
+  argument that is not 64 hex digits; 3 in C for a misuse of the runtime by the generated code; 4 in both when the
+  floating-point state at entry is refused (below); 6 in C and in the generated Python program when the host gives no
+  memory, with the one line `orlog: out of memory` on stderr. None of these is a refusal of the
   contract, and none writes a receipt that claims one. (Amended 2026-10-25 to what both runtimes do: prosecutor F29.
   Amended 2026-12-01 for status 4: DH-4. Added 2026-12-24: the generated Python program gives status 2 when a file
-  cannot be opened or written, and for wrong usage; it does not look at the form of a seal argument.)
+  cannot be opened or written, and for wrong usage; it does not look at the form of a seal argument. Amended 2026-12-28
+  for status 6: until then C gave 3 for it, as for a misuse, and Python ended in a traceback with 1. A Rust program that
+  gets no memory is ended by its library as any crash is, with nothing to tell the two apart, so it has no such status.)
 - **The floating-point state at entry (DH-4, added 2026-12-01).** `orl_init` and `Rt::init` check, before anything
   else and before any file is opened, that the state is the one the arithmetic assumes: rounding to nearest, ties to
   even; no flush-to-zero; no denormals-are-zero; no multiply and add fused; every floating-point exception masked.

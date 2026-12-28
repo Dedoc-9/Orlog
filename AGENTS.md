@@ -146,7 +146,7 @@ All pull requests follow the PR Verification Discipline (`docs/engineering/relea
 | a generator or `lower.py` | the self-test | the corpus four-way identical; codegen identical under two hash seeds; every backend plant caught; the lowering row still REFERENCE-DISSENT |
 | the arbiter | the self-test; `python -B tests/race_arbiter.py` | the receipt rows (E7), the masking row (E8), the non-ASCII work folder (E11), one run folder per arbitration with every run in it, and its plants, the race of 16, BUILD-FAILED counted neither way, the host budget's stop at the same operation twice, each of the four agreement conditions failed alone by a mutant backend, the stand-in compiler and the cached Python source; the race of 48 all `NONE`, no folder left. A verdict may depend only on the law, the backends' builds and their runs: never on a file another arbitration could write, and never on a cached program built by another toolchain |
 | the court or its record | the self-test; `python -B tests/court_monotone.py --jobs 8`; `python -B court/build_record.py && python -B court/judge.py` | the court rows, R8's and R10's among them; `COURT R8 ONE-SIDED: 0 gained` and `COURT R10 ONE-SIDED: 0 gained`, each with both its plants caught; after a change to `slice.py` or `lower.py`, `python -B tests/slice_oracle.py --compat` prints `SLICE ORACLE HELD: 0 differences`, its three plants as named; `court/VERDICT.txt` recomputed, never typed. A rule that withholds is measured one-sided over COMPAT-0's frozen texts and the court's fixtures. A rule that grants needs its own rows, never only a count. Never give a rule a module switch that rows set before reading: a row must read the value `orl.py` reads (the reporting pass's finding 1) |
-| what `orl.py` prints or exits with | the self-test (its `orl.py court` rows run the command in process) | the run's status and integrity first, every key a row holds, exit 2 over a dissent, a failed build or a host stop, and 3 where the host stopped the reference or the comparison itself. A law's own refusal exits 0 under `run` and `court` alike until the owner rules otherwise |
+| what `orl.py` prints or exits with | the self-test (its `orl.py court` rows run the command in process) | the run's status and integrity first, every key a row holds, and the exit statuses of section 4a |
 | the specification | the self-test and the probes | the phase-table row; a settled reading recorded in `settled.json` |
 | a draft of SPEC §15 (`research/run-1/`) | `python -B research/run-1/twin-r7/clause_diff.py OLD NEW` | its output, unchanged, in the new draft's `twin-r7/DRAFT-N-CHANGES.md`, beside a reason for every change; and every earlier `DRAFT-N-CHANGES.md` reproduced by the same command |
 | a ruling on SPEC §15 | `python -B research/run-1/twin-r7/ar_compute.py N` (N is the set; the script refuses any draft but the one its set names, by sha256) | its output, unedited, in that ruling's `twin-r7/AR-*.md`, and every earlier set reproduced byte for byte. A new set is added to the script, never computed by hand |
@@ -157,6 +157,18 @@ each builds in a folder of its own and removes it, and what lies in `build/` is 
 use it again: `tests/compat.py history` and `tests/corpus_seals.py` an older commit's `src/`, in `build/compat-src-*` and
 `build/seals-*`, taken as it stands, so remove a folder that was cut short; `tests/diff_twin.py` its results, in
 `work/difftwin/cache.json`, while neither implementation's source has changed.
+
+### 4a. What `orl.py` exits with
+
+| status | when |
+|---|---|
+| 0 | every execution asked for agreed and was verified, or the command did what it says |
+| 1 | the text is refused when compiling; a file cannot be read; a ledger or a registry is broken; `ratify` writes nothing; the output was closed before all of it was printed |
+| 2 | something did not agree or was not verified: a dissent, a failed build, a broken event chain, a receipt that cannot be read, a backend or the chain verifier that the host stopped, a backend that refused its floating-point state. Or the command line is wrong |
+| 3 | the host stopped the reference or the comparison: its budget or its memory ran out, and there is no verdict |
+
+With several files `run` exits with the greatest of them. A generated program that is started by itself has statuses of
+its own (`RUNTIME-SPEC.md` section 1). A fault of `orl.py` itself ends in Python's traceback, which has status 1 too.
 
 ## 5. Environment
 

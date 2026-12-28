@@ -71,9 +71,13 @@ def _dec(mag_int, frac_num, frac_den_pow2):
     return s + "." + digits
 
 
-def _cannot_write(kind, e, tb):
+def _cannot_go_on(kind, e, tb):
     """A file that cannot be written ends the program as in C and Rust: status 2, one line on stderr, no receipt of a
-    result. Not sys.exit: the interpreter would try the same write again as it closes its files."""
+    result. Not sys.exit: the interpreter would try the same write again as it closes its files. No memory ends it as
+    in C: the host's stop, status 6, its line written past the interpreter's own buffers."""
+    if issubclass(kind, MemoryError):
+        _os.write(2, b"orlog: out of memory\n")
+        _os._exit(6)
     if not issubclass(kind, OSError):
         return _sys.__excepthook__(kind, e, tb)
     _sys.stderr.write("cannot write: %s\n" % e)
@@ -96,7 +100,7 @@ class Rt:
         except OSError as e:
             _sys.stderr.write("cannot open: %s\n" % e)
             _sys.exit(2)
-        _sys.excepthook = _cannot_write         # the files are open: from here on an OSError is a write that failed
+        _sys.excepthook = _cannot_go_on         # the files are open: from here on an OSError is a write that failed
         self.out_hash = _hashlib.sha256()
         self.out_len = 0
         self.head = _hashlib.sha256(b"orlog-trace-0" + bytes.fromhex(law_hex)).digest()
