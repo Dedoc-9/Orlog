@@ -5,7 +5,8 @@ the disagreement is a finding: neither is presumed right. Numeric meaning is def
 [`src/orlog/numeric_ref.py`](src/orlog/numeric_ref.py) (exact rationals) and by [RUNTIME-SPEC.md](RUNTIME-SPEC.md) §2–§7;
 this document defines everything else.
 
-**Read the amendments with the body.** §11 (v0.1), §12 (v0.2), §13 (v0.3), §14 (v0.4) and §16 (v0.5) amend §1–§10.
+**Read the amendments with the body.** §11 (v0.1), §12 (v0.2), §13 (v0.3), §14 (v0.4), §16 (v0.5) and §17 (v0.6) amend
+§1–§10.
 Where they differ, the amendment governs, and the later amendment governs the earlier. (§15 is held for version 1,
 the open run, drafted in `research/run-1/`.)
 
@@ -87,7 +88,7 @@ Not reserved: `a`, `an`, `under`, `case`.
 | `To <words>, do the following` | a procedure, top level only; its name is its words, lowercased and space-joined; a name may not begin with a statement word |
 | `Perform <name>` or the name alone as a statement | calls the procedure |
 | `It must hold that C` | a guard |
-| `We claim that C[, by O][, given §a[, §b…][ and §c]]` | a claim; O as below, default `computation` |
+| `We claim that C[, by O][, given §a[, §b…][ and §c]]` | a claim; O as below, default `computation`; its parts stand in this order, each at most once (§17) |
 | `[Notwithstanding §a[, §b][ and §c], ]define X as E[, provided that C][, unless C]` | a rule (§6), top level only |
 | `Append E to X` · `Remove the last item of X` | lists |
 | `Decimals are fixed` · `Decimals are floats` | at most once, top level, before any decimal literal |
@@ -161,6 +162,7 @@ The types come from these rules:
 - **Literals.** An integer literal is Int (above 2^63−1 is `LITERAL-RANGE`). A decimal literal is Fix by default and
   Float after `Decimals are floats`.
   - Fix stores the nearest raw value, ties to even. Float stores the nearest binary64, ties to even.
+  - A text literal of more than 2^24 bytes, and a list literal of more than 2^24 items, are `LITERAL-RANGE` (§17).
   - A decimal so small that 0.0 is stored, such as the Fix `0.0000000001`, is recorded as a STORED-AS-ZERO note.
   - An inexact literal is recorded as a LITERAL-ROUNDED note. That is a compile note; it is not in the law.
   - A comma never groups digits, and a hyphen between numbers subtracts: in a list, `1,000` is the two items 1 and 0, and
@@ -209,7 +211,7 @@ procedure bodies. Claims are numbered 0, 1, … and musts 0, 1, … the same way
 - `PRIORITY-CYCLE` (the notwithstanding relation of one rule name has a cycle);
 - `NOTWITHSTANDING-TARGET` (a ref that is not a Define of the same name);
 - `CERTIFICATE-TARGET` (a certificate ref that is not an earlier, executed, non-procedure, non-define,
-  non-claim clause);
+  non-claim clause, or that holds the claim: §17);
 - `AGREEMENT-TARGET`;
 - `PREMISE-TARGET` (a premise that is not a claim clause; narrowed in §13 by DH-6: nor a definition);
 - `UNKNOWN-CLAUSE`;
@@ -393,7 +395,8 @@ changed to meet the reading, rather than the reading chosen to meet the implemen
 
 **§3 and §5: oracles and their targets**
 - **30.** A certificate target has a smaller clause id than the claim. It is not a To, Define, Decimals or claim
-  clause, and not absorbed. Clauses inside procedure bodies are allowed; their counters grow each run.
+  clause, and not absorbed. Clauses inside procedure bodies are allowed; their counters grow each run. It does not hold
+  the claim: neither a clause in whose block the claim stands, nor an If whose Otherwise holds it (§17 item 2).
 - **31.** Agreement targets are earlier clauses. Ref clause and ref cost are 0 0.
 - **32.** A premise is a clause whose own statement is a claim. It may be later than the claim, or the claim itself.
 - **33.** A reference to no clause is UNKNOWN-CLAUSE, everywhere.
@@ -636,7 +639,8 @@ The self-test holds this table to the code: the set of codes it lists equals the
   Code changed in the reference, which used to: check a target before its index or its value; check a Define's
   references last; and stop typing `and`, `or`, `quotient` and `remainder` at the first operand of the wrong type.
   The differential run found these (below). No accepted program changes: only which of two faults is reported.
-- **LITERAL-RANGE** is static semantics (phase 6), not a reading of tokens (the twin's reading).
+- **LITERAL-RANGE** is static semantics (phase 6), not a reading of tokens (the twin's reading). Since §17 it is also
+  the code of a text and of a list written too long.
 - **Item 29, Append and Remove on a For counter, are `TYPE`.** A counter is an Int, not a list. `LOOP-VARIABLE`
   covers Set, Increase and Decrease.
 - **Item 47 both ways, and rules.** One name may not stand for a variable and a procedure, or for a rule and a
@@ -816,6 +820,37 @@ them in one of the two refused places was accepted before this amendment and is 
    rule for a unary and a binary node. `orlog-law 0` is unchanged, and no existing law's bytes change.
 9. **The tree** (§14 item 7). Each phrase is one node over its written operands, in written order. For
    EXPRESSION-DEPTH, the power is an atom position, and a minus before it counts as a unary minus.
+
+## 17. Amendments v0.6 (2026-12-28): three refusals
+
+Status: by the owner's ruling NV-4 (a) of 2026-12-25; in force from the merge that brought this section into the file.
+
+Three kinds of text that ran before are refused when compiling. None of them occurs in the repository's `.orl` files or
+among the 3,361 frozen COMPAT-0 texts. No new code is needed, and the law's bytes do not change.
+
+1. **A claim's parts stand in their written order.** The form is §3's: the condition, then at most one `by`, then at
+   most one `given` with all its references. A `by` after a `given`, and a second `given`, are `SYNTAX`, as a second
+   `by` is.
+   - `We claim that x is 1, given §1, by the owner.` is written `We claim that x is 1, by the owner, given §1.`, and
+     `given §1, given §2` is written `given §1 and §2`.
+   - The law holds the oracle first and then the premises, whatever their order in the text was. So a claim rewritten in
+     this way keeps its law statement, its seal and its ratifications.
+2. **A certificate does not name a clause that holds the claim** (§5, §11 item 30). Such a target is
+   `CERTIFICATE-TARGET`, checked where the other conditions on the target are.
+   - A clause *holds* a claim when the claim's own clause stands below it in the label tree, at any depth. An If, or an
+     Unless, holds a claim also when one of the Otherwise clauses that it absorbed is the claim's own clause (the claim
+     stands inline there) or holds it.
+   - The reason: a clause's cost counter grows when its statement ends (§7). A claim inside the statement asks for the
+     cost of a run that has not ended, and the court read `CLAUSE NOT RUN` for a clause that was running.
+   - A clause that does not hold the claim is a target as before: an earlier clause of the same block, or, for a claim
+     in an Otherwise, a clause inside an earlier arm.
+3. **A literal too long for any run is refused when compiling**, as `LITERAL-RANGE`.
+   - A list literal of more than 2^24 items. Its items are checked first, in written order, then their common type, then
+     their number. The run's own bound is the same (`LIST-TOO-LONG`, §7), but a list literal never met it: the C program
+     alone stopped, with no receipt.
+   - A text literal of more than 2^24 bytes, counted as §2 reads it (`""` is one byte). The reference refused it so
+     before this section, and no sentence said it.
+   - A list or a text of exactly 2^24 is accepted.
 
 ## 10. What the canonical text is
 
