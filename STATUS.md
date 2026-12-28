@@ -9,7 +9,10 @@
 - two programs more in `examples/` (`jump.orl`, `stepwalk.orl`, with `research/jump/` and `research/stepwalk/`),
   `research/rust-core/`, `tools/observe/` and the discipline for pull requests (`docs/engineering/release/`);
 - what `orl.py` exits with: one table, in AGENTS.md section 4a (2026-12-28), which goes before the sentences on exit
-  statuses below.
+  statuses below;
+- SPEC §17 (v0.6, 2026-12-28): three refusals when compiling, with the twin's fourth round (70 probes, 43 met before the
+  reference was changed and 70 after: `evidence/probes4-first-run.txt`, `evidence/probes4-run.txt`), and draft 10 of the
+  law format beside draft 9 (`research/rust-core/`).
 
 Below, "last push", "now" and every figure are of 2026-10-29.
 

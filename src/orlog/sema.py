@@ -26,6 +26,19 @@ def written(e):
     return whole(e.text) if isinstance(e, Num) and "." not in e.text else None
 
 
+def holds(above, c):
+    """The claim of the clause c stands in the clause above: below it in the label tree, at any depth, or in an
+    Otherwise that above absorbed (SPEC §17 item 2). Then above's statement still runs when the claim is evaluated."""
+    own = [above]
+    if isinstance(above.stmt, IfS):
+        own += [arm for _, _, arm in above.stmt.arms] + ([above.stmt.els[1]] if above.stmt.els is not None else [])
+    while c is not None:
+        if any(c is x for x in own):
+            return True
+        c = c.parent
+    return False
+
+
 LOOP_NESTING_MAX = 16
 ELEMS = ("int", "fix", "float", "bool")
 # a text literal, or what a person reads as one number and the grammar as several: 1,000.50, 2026-12-24, 24-12-2026
@@ -243,6 +256,9 @@ class Analysis:
                 tgt = self.ref_clause(c, o[1])
                 if tgt.id >= c.id or tgt.absorbed or isinstance(tgt.stmt, (ProcDef, Define, Decimals, Claim)):
                     self.err("CERTIFICATE-TARGET", c, "the certificate's clause must be an earlier, executed clause")
+                if holds(tgt, c):
+                    self.err("CERTIFICATE-TARGET", c, "§%s holds this claim: its cost is counted when it has ended, and "
+                             "the claim is evaluated before (SPEC §17)" % tgt.label)
                 tgt.cost_tracked = True
                 s.ref = tgt
             elif o[0] == "agreement":
@@ -527,6 +543,8 @@ class Analysis:
                         self.err("TYPE", c, "a list's items share one type")
             if target not in ELEMS:
                 self.err("TYPE", c, "a list holds integers, fixed, floats or truth values")
+            if len(e.items) > N.LIST_MAX:       # after the items and their type: SPEC §17 item 3
+                self.err("LITERAL-RANGE", c, "a list literal is too long: a list holds at most 2^24 items")
             e.items = [x if x.type == target else self.promote(x, target) for x in e.items]
             return ("list", target)
         self.err("INTERNAL", c, "unknown expression %r" % e)

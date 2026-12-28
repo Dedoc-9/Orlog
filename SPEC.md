@@ -398,7 +398,8 @@ changed to meet the reading, rather than the reading chosen to meet the implemen
 **§3 and §5: oracles and their targets**
 - **30.** A certificate target has a smaller clause id than the claim. It is not a To, Define, Decimals or claim
   clause, and not absorbed. Clauses inside procedure bodies are allowed; their counters grow each run. It does not hold
-  the claim: neither a clause in whose block the claim stands, nor an If whose Otherwise holds it (§17 item 2).
+  the claim, as §17 item 2 says: neither a clause below which the claim stands, at any depth, nor an If or an Unless one
+  of whose Otherwise clauses holds it.
 - **31.** Agreement targets are earlier clauses. Ref clause and ref cost are 0 0.
 - **32.** A premise is a clause whose own statement is a claim. It may be later than the claim, or the claim itself.
 - **33.** A reference to no clause is UNKNOWN-CLAUSE, everywhere.
@@ -844,15 +845,24 @@ among the 3,361 frozen COMPAT-0 texts. No new code is needed, and the law's byte
      stands inline there) or holds it.
    - The reason: a clause's cost counter grows when its statement ends (§7). A claim inside the statement asks for the
      cost of a run that has not ended, and the court read `CLAUSE NOT RUN` for a clause that was running.
+   - A call needs no rule of its own. A claim in a procedure's body runs while the Perform and all that holds the Perform
+     are running, but a Perform stands after the whole definition (§5), so none of them is an earlier clause.
    - A clause that does not hold the claim is a target as before: an earlier clause of the same block, or, for a claim
      in an Otherwise, a clause inside an earlier arm.
 3. **A literal too long for any run is refused when compiling**, as `LITERAL-RANGE`.
    - A list literal of more than 2^24 items. Its items are checked first, in written order, then their common type, then
-     their number. The run's own bound is the same (`LIST-TOO-LONG`, §7), but a list literal never met it: the C program
-     alone stopped, with no receipt.
+     their number. A Text or a list as an item is a fault of the common type (`TYPE`). The run's own bound is the same
+     (`LIST-TOO-LONG`, §7 and RUNTIME-SPEC §8), but a list literal never met it: the C program alone stopped, with no
+     receipt.
+   - `a list of N copies of V` is no literal: its number is computed, and the run alone refuses it.
    - A text literal of more than 2^24 bytes, counted as §2 reads it (`""` is one byte). The reference refused it so
-     before this section, and no sentence said it.
+     before this section, and no sentence said it. The name of a theorem (`by the theorem "…"`) is no text literal: it
+     never enters the run, and no bound is set on it.
    - A list or a text of exactly 2^24 is accepted.
+
+The twin had the three before the reference did (`twin/NOTES-4.md`, `twin/REPORT-4.md`). Its 70 probes were worked by hand
+from this section, and the reference meets them all. The sentences here on calls, on an item's type, on `copies` and on a
+theorem's name were added after its report asked for them; the twin and the reference had taken each of them the same way.
 
 ## 10. What the canonical text is
 

@@ -1173,6 +1173,18 @@ SLIPS = [
      "PREMISE-TARGET", "where it stands in a block, as a clause of its own",
      ["§1 Let k be 1.", "§2 If true, do the following.", "§2.1 Set k to 5.",
       "§3 We claim that k is 5, given §1 and §2.1.", "§4 Say k."]),
+    (["§1 Let k be 5.", "§2 We claim that k is 5.", "§3 We claim that k is odd, given §2, by the owner.", "§4 Say k."],
+     "SYNTAX", "a claim's ', by ...' stands before its ', given",
+     ["§1 Let k be 5.", "§2 We claim that k is 5.", "§3 We claim that k is odd, by the owner, given §2.", "§4 Say k."]),
+    (["§1 Let k be 5.", "§2 We claim that k is 5.", "§3 We claim that k is odd.",
+      "§4 We claim that k is 5, given §2, given §3.", "§5 Say k."], "SYNTAX", "', given §1 and §2'",
+     ["§1 Let k be 5.", "§2 We claim that k is 5.", "§3 We claim that k is odd.",
+      "§4 We claim that k is 5, given §2 and §3.", "§5 Say k."]),
+    (["§1 Let k be 3.", "§2 While k < 5, at most 9 times, do the following.", "§2.1 Increase k by 1.",
+      "§2.2 We claim that k is positive, by the certificate of §2.", "§3 Say k."], "CERTIFICATE-TARGET",
+     "§2 holds this claim: its cost is counted when it has ended",
+     ["§1 Let k be 3.", "§2 While k < 5, at most 9 times, do the following.", "§2.1 Increase k by 1.",
+      "§3 We claim that k is positive, by the certificate of §2.", "§4 Say k."]),
 ]
 
 
@@ -3496,6 +3508,88 @@ def source_codes(extra=""):
     return codes
 
 
+# SPEC §17's three refusals, each taken away or misread: (name, module, old, new)
+SECTION17_AWAY = [
+    ("by-after-given", "syntax", "                if given:\n                    raise OrlogError(\"SYNTAX\", self.line, "
+     "\"a claim's", "                if False:\n                    raise OrlogError(\"SYNTAX\", self.line, \"a claim's"),
+    ("a-second-given", "syntax", "                given = True\n", ""),
+    ("a-holder-is-a-target", "sema", "                if holds(tgt, c):", "                if False:"),
+    ("holds-one-level-only", "sema", "    while c is not None:\n        if any(c is x for x in own):",
+     "    for c in [k for k in (c, c.parent) if k]:\n        if any(c is x for x in own):"),
+    ("holds-without-its-otherwise", "sema", "([above.stmt.els[1]] if above.stmt.els is not None else [])", "[]"),
+    ("holds-without-its-else-ifs", "sema", "own += [arm for _, _, arm in above.stmt.arms] + (", "own += ("),
+    ("an-if-with-an-otherwise-is-no-target", "sema", "        own += [arm", "        own += [c] if above.stmt.els else [arm"),
+    ("a-list-of-any-length", "sema", "            if len(e.items) > N.LIST_MAX:", "            if False:"),
+    ("a-list-of-2^24-refused", "sema", "            if len(e.items) > N.LIST_MAX:",
+     "            if len(e.items) >= N.LIST_MAX:"),
+    ("the-number-before-the-items", "sema", "            ts = [self.expr(c, x) for x in e.items]",
+     "            if len(e.items) > N.LIST_MAX:\n                self.err(\"LITERAL-RANGE\", c, \"\")\n"
+     "            ts = [self.expr(c, x) for x in e.items]"),
+    ("a-text-counted-in-letters", "sema", 'len(e.value.encode("utf-8")) > N.TEXT_MAX', "len(e.value) > N.TEXT_MAX"),
+]
+
+
+def section17_rows(compare_probes):
+    """SPEC §17: the twin's round-4 cases, worked by hand before the reference had the three refusals."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("twin_bound4", os.path.join(ROOT, "twin", "bound4.py"))
+    bound4 = importlib.util.module_from_spec(spec)          # its cases only: the twin itself is not loaded
+    spec.loader.exec_module(bound4)
+    cases = [c for c in bound4.C if c[5] is None]           # the others ask for a reading the twin did not take
+
+    def at_the_edge():
+        out, kept = [], (N.LIST_MAX, N.TEXT_MAX)
+        try:
+            for name, bounds, text, want, _, _ in cases:
+                N.LIST_MAX, N.TEXT_MAX = bounds
+                c = compile_bytes(text.encode("utf-8"))
+                if not c.ok:
+                    got = c.error.code
+                else:
+                    it = Interp(c.prog, c.an, c.law_seal, c.text_seal).run()
+                    got = bound4.ran(bytes(it.out).decode("utf-8"), it.ops, it.events, it.status)
+                if got != want:
+                    out.append("%s: %s, not %s" % (name, got, want))
+        finally:
+            N.LIST_MAX, N.TEXT_MAX = kept
+        return out
+
+    def worked():
+        same, kept, diffs, total, error = compare_probes.compare(folder="probes4")
+        return total, ([error] if error else []) + [d[0] for d in diffs]
+    total, bad = worked()
+    row(total == 70 and not bad, "spec: the twin's %d round-4 probes (SPEC §17) come out as the twin worked them before the "
+        "reference had the three refusals" % total, "; ".join(bad))
+    edge = at_the_edge()
+    row(N.LIST_MAX == N.TEXT_MAX == 1 << 24 and len(cases) == 52 and not edge, "spec: the bound of a list and "
+        "of a text literal is 2^24, and at a bound of 5 items or 6 bytes the twin's %d worked cases come out as the twin "
+        "worked them (a literal of 2^24 items itself is too large to compile here)" % len(cases), "; ".join(edge[:4]))
+    saved = FRONT.parse_program, FRONT.Analysis
+    for name, module, old, new in SECTION17_AWAY:
+        if module == "syntax":
+            FRONT.parse_program = misreading(old, new)
+        else:
+            FRONT.Analysis = planted("src/orlog/sema.py", [(old, new)]).Analysis
+        try:
+            bad = worked()[1] + at_the_edge()
+        finally:
+            FRONT.parse_program, FRONT.Analysis = saved
+        plant("section17-" + name, bool(bad), "under the plant %d cases differ, %s first" % (len(bad), bad[:1]))
+    # the claim rewritten in §17's order is the claim it was: its law, its seal and so its ratifications
+    old_order = ["§1 Let x be 1.", "§2 We claim that x is 1.", "§3 We claim that x is odd.",
+                 "§4 We claim that x is 1, given §2, given §3, by the owner."]
+    new_order = old_order[:3] + ["§4 We claim that x is 1, by the owner, given §2 and §3."]
+    FRONT.parse_program = misreading(
+        "                given = True\n", "")
+    try:
+        before = compile_bytes(prog(*old_order))
+    finally:
+        FRONT.parse_program = saved[0]
+    now, refused = compile_bytes(prog(*new_order)), compile_bytes(prog(*old_order))
+    row(before.ok and now.ok and before.law == now.law and not refused.ok, "spec: a claim that had its parts in another "
+        "order, rewritten as SPEC §17 asks, keeps the law's bytes, and with them its seal", str(refused.error))
+
+
 def spec_rows():
     """The specification held to the code: the twin's hand-worked probes, and SPEC §13's phase table."""
     sys.path.insert(0, os.path.join(ROOT, "tests"))
@@ -3509,6 +3603,7 @@ def spec_rows():
         "%d met as the twin worked them, %d as SPEC §14 settled them against the twin's reading "
         "(twin/probes3/settled.json), %d different" % (total, same, len(kept), len(diffs)),
         error or "; ".join(d[0] for d in diffs))
+    section17_rows(compare_probes)
     table, raised = spec_phase_codes(), source_codes()
     row(table == raised and len(raised) > 40, "spec: SPEC §13's phase table lists exactly the %d compile refusal codes "
         "the front end can raise" % len(raised), "only in the table: %s; only in the code: %s" % (

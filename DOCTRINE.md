@@ -285,7 +285,7 @@ are a fork from the lineage, for the owner to rule on.
     belong to a part, a loop's place first, and the nesting count and the statement's tree each defined once.
 - **Evidence.** MEASURED here (`evidence/`):
   - the clean-room twin's hand-worked probes are all met: 163 from its second round and 128 from its third, five of
-    them as settled against the twin, each with its reason;
+    them as settled against the twin, each with its reason; and 70 from its fourth, on SPEC §17, all as it worked them;
   - differential runs against the round-3 twin: 0 disagreements on 20,221 programs, 221 seeds and 20,000 mutants
     (seed 1). With the round-3 probes and the E21 fixtures as seeds (20,353 programs), 47 of 48 disagreements are the
     three readings §14 settled against the twin, and the 48th timed out and, rerun without a limit, gave
@@ -454,7 +454,8 @@ Other evidence:
 - **Corpus:** four-way identity on every program in `examples/` (the `corpus` rows), including chaos, physics, the
   falling body and the Aztec counts; the law seals of the 11 there when it was recorded are unchanged under the front ends of 83eb044 and fc19339 (`evidence/corpus-seals.txt`).
 - **Twin:** round 1, 23/23 identical after #37; rounds 2 and 3, 291 hand-worked probes, all met, five of them as
-  settled against the twin (`evidence/probes-run.txt`, `evidence/probes3-run.txt`).
+  settled against the twin (`evidence/probes-run.txt`, `evidence/probes3-run.txt`); round 4, 70 more, worked before the
+  reference had what they ask, all met since (`evidence/probes4-first-run.txt`, `evidence/probes4-run.txt`).
 - **Compiler determinism:** the compiler's output (law bytes and three sources) is identical under two hash seeds.
 - **The arbiter's race:** 48 arbitrations at once in one work folder, three times, all agreeing, no run folder left
   (`evidence/race-after.txt`).
@@ -559,7 +560,8 @@ Edition 1's list stands, and the court adds:
   plant made in memory from the code it holds (`tests/plants.py`), and the plant is that regression, never a stand-in.
 - **COMPAT-0 holds the results of its frozen texts, and nothing else.** Every text version 0 accepted keeps its law
   bytes and its reference receipt: MEASURED on 3,361 texts, DECLARED for the rest but for those that use one of the
-  four words SPEC §16 reserved as a name, which are refused since. It sees no timing, no memory over a
+  four words SPEC §16 reserved as a name, or one of the three things SPEC §17 refuses, which are refused since. It
+  sees no timing, no memory over a
   long run, no defect of the arbiter, no backend, no door event and no court reading, and it freezes what one commit
   did, defects included (`tests/compat/README.md`).
 - **The language is bounded.** Clauses nest at most 24 deep, loops at most 16 within one body, expressions at most 24

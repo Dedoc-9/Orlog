@@ -670,17 +670,24 @@ class StmtParser:
         self.eat("we", "claim", "that")
         cond = self.expr()
         oracle = ("computation",)
-        named = False
+        named = given = False
         premises = []
-        while self.op(","):
+        while self.op(","):             # ', by ...', then ', given ...', each at most once (SPEC §17 item 1)
             self.i += 1
             if self.at("by"):
                 if named:
                     raise OrlogError("SYNTAX", self.line, "a claim names one oracle (red team E15)")
+                if given:
+                    raise OrlogError("SYNTAX", self.line, "a claim's ', by ...' stands before its ', given §...' "
+                                     "(SPEC §17)")
                 self.i += 1
                 oracle = self.oracle()
                 named = True
             elif self.at("given"):
+                if given:
+                    raise OrlogError("SYNTAX", self.line, "a claim has one ', given §...', and it names all the "
+                                     "premises: ', given §1 and §2' (SPEC §17)")
+                given = True
                 self.i += 1
                 premises.append(self.ref())
                 while self.op(",") and self.peek(1) is not None and self.peek(1).kind == "ref":
