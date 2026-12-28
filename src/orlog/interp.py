@@ -474,6 +474,7 @@ class Interp:
         vals = [self.eval(cid, c.stmt.expr) for c in maximal]
         for c, v in zip(maximal[1:], vals[1:]):
             if not (v == vals[0]):      # for a person only: no receipt and no event holds the two values
-                self.conflict = (name, [(x.label, fmt(y, x.stmt.expr.type)) for x, y in ((maximal[0], vals[0]), (c, v))])
+                self.conflict = (name, [(x.label, fmt(y, x.stmt.expr.type)) for x, y in ((maximal[0], vals[0]), (c, v))],
+                                 c.stmt.expr.type == "text")
                 self.refuse("RULE-CONFLICT", cid)
         return vals[0]

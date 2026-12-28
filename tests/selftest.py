@@ -3020,10 +3020,21 @@ def conflict_words_rows(workdir):
                   "'rate' has two values here: 0.5 by §2 and 0.25 by §4; "),
         "beaten": (["§1 Define word as \"a\".", "§2 Notwithstanding §1, define word as \"%s\"." % ("b" * 70),
                     "§3 Define other as 1.", "§4 Define word as \"c\", unless false.", "§5 Say word."],
-                   "'word' has two values here: %s ... by §2 and c by §4; " % ("b" * 60)),
+                   "'word' has two values here: \"%s\" ... by §2 and \"c\" by §4; " % ("b" * 60)),
         "same": (["§1 Define fee as 5.", "§2 Define fee as 4 plus 1.", "§3 Say fee."], None),
         "behind a block": (["§1 For each i from 1 to 2, do the following.", "§1.1 Let j be i.", "§2 Define fee as 5.",
                             "§3 Define fee as 7.", "§4 Say fee."], "'fee' has two values here: 5 by §2 and 7 by §3; ")}
+    like = "b" * 27 + "in "
+    for name, one, two, want in (                   # through run alone: the court prints by the same function
+            ("alike for 70 letters", '"%sin May"' % ("b" * 70), '"%sin June, %s"' % ("b" * 70, "c" * 70),
+             '... "%sMay" by §1 and ... "%sJune, %s" ... by §2; ' % (like, like, "c" * 24)),
+            ("longer by one, at 60", '"%s"' % ("b" * 60), '"%s"' % ("b" * 61),
+             '... "%s" by §1 and ... "%s" by §2; ' % ("b" * 30, "b" * 31)),
+            ("a blank at the end", '"fee"', '"fee "', '"fee" by §1 and "fee " by §2; '),
+            ("an empty text", '""', '"fee"', '"" by §1 and "fee" by §2; '),
+            ("yes and no", "true", "false", "true by §1 and false by §2; ")):
+        laws[name] = (["§1 Define word as %s." % one, "§2 Define word as %s." % two, "§3 Say word."],
+                      "'word' has two values here: " + want, "run")
     five = ("§1 Let a be 1.", "§2 Let b be 2.", "§3 Define c as 3.", "§4 Define d as a.",
             "§5 We claim that a is positive, by computation, given §1.")
     block = ("§1 For each i from 1 to 2, do the following.", "§1.1 Let j be i.", "§2 Let a be 1.", "§3 Let d be 2.")
@@ -3039,10 +3050,10 @@ def conflict_words_rows(workdir):
     def missed(orl=None, court=None):
         out = []
         path = os.path.join(workdir, "conflict-words.orl")
-        for name, (lines, want) in laws.items():
+        for name, (lines, want, *only) in laws.items():
             with open(path, "wb") as fh:
                 fh.write(prog(*lines))
-            for cmd in ("run", "court"):
+            for cmd in only or ("run", "court"):
                 said = orl_cli(cmd, path, "--backends", "python", "--workdir", workdir, orl=orl)[1]
                 got = [x for x in said.splitlines() if x.startswith("    the rule ")]
                 if len(got) != (want is not None) or got and want not in got[0]:
@@ -3064,10 +3075,17 @@ def conflict_words_rows(workdir):
         return out
     bad = missed()
     row(not bad, "orl.py run and court: a conflict names its rule, the first value and the one that differs, each with its "
-        "clause; the court names a definition given as a premise that the condition does not depend on, and no other; the "
+        "clause, a text in quotes, a long value from shortly before the place where the two differ; the court names a "
+        "definition given as a premise that the condition does not depend on, and no other; the "
         "notes on a whole root and on a loop without a turn are printed; each clause by its label", "; ".join(bad)[:500])
     for name, kw, n in (
-            ("a-conflict-without-its-values", dict(orl=planted("orl.py", [("    if ref.conflict:\n", "    if False:\n")])), 8),
+            ("a-conflict-without-its-values", dict(orl=planted("orl.py", [("    if ref.conflict:\n", "    if False:\n")])), 13),
+            ("a-conflict-of-texts-without-quotes", dict(orl=planted("orl.py", [
+                ("part if text else part", "part if False else part")])), 6),
+            ("a-long-value-cut-at-its-start", dict(orl=planted("orl.py", [
+                ("        at = 0 if differ < 60 else differ - 30\n", "        at = 0\n")])), 2),
+            ("a-difference-one-letter-behind-the-cut", dict(orl=planted("orl.py", [
+                ("0 if differ < 60 else", "0 if differ <= 60 else")])), 1),
             ("an-idle-premise-not-said", dict(court=planted(COURT_PY, [("            if idle:\n", "            if False:\n")])), 3),
             ("an-idle-premise-by-its-number", dict(court=planted(COURT_PY, [
                 ('", ".join("§" + clause_label[c] for c in idle)', '", ".join("§" + str(c) for c in idle)')])), 1),

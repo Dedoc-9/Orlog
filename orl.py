@@ -76,12 +76,20 @@ def note_words(n):
 
 
 def say_conflict(ref):
-    """Under a RULE-CONFLICT: the rule, and its two values by the clauses that give them."""
+    """Under a RULE-CONFLICT: the rule, and its two values by the clauses that give them, a text in quotes. Of a long value
+    60 characters are shown, and the first one that differs is always among them."""
     if ref.conflict:
-        name, two = ref.conflict
-        said = [(label, v.decode("utf-8")) for label, v in two]
+        name, two, text = ref.conflict
+        a, b = (v.decode("utf-8") for _, v in two)
+        differ = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+        at = 0 if differ < 60 else differ - 30
+        said = []
+        for (label, _), v in zip(two, (a, b)):
+            part = v[at:at + 60]
+            said += ["%s%s%s" % ("... " if at else "", '"%s"' % part if text else part, " ..." if len(v) > at + 60 else ""),
+                     label]
         print("    the rule '%s' has two values here: %s by §%s and %s by §%s; 'notwithstanding' would put one before the "
-              "other" % ((name,) + tuple(x for label, v in said for x in (v if len(v) <= 60 else v[:60] + " ...", label))))
+              "other" % ((name,) + tuple(said)))
 
 
 def say_notes(comp, door=True):
