@@ -114,6 +114,8 @@ any smoke byte or any plant verdict that differs on a re-run.
     message on stderr, covers misuse by the generated code and memory: a seal that is not exactly 64 hex digits, a
     claim id at or above `n_claims`, an unknown tag, a list literal above 2^24, an event payload whose bytes differ
     from its declared length, and out of memory.
+    *Note (2026-12-28):* out of memory has a status of its own since then, 6, with the line `orlog: out of memory`
+    (RUNTIME-SPEC §1); 3 is left for the misuse. And a list literal above 2^24 is refused when compiling (SPEC §17).
 11. **Seals** are accepted in either case and printed in lowercase in the receipt.
 12. **Claim cost** accumulates modulo 2^64 (C unsigned).
 13. **`orl_ops`** is `static`, which suits a program that is one translation unit.

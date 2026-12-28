@@ -20,6 +20,10 @@ what it prints (DH-2, DH-3).
 A compiled backend that refuses the floating-point state it finds at its entry (status 4, one
 FPENV-BROKEN line naming the failing bits, nothing written; DH-4) is reported for that backend as
 FPENV-BROKEN: it computed nothing, so it is neither an agreement nor a dissent.
+A C or a Python program that got no memory (status 6, one line that says so, no receipt) was stopped
+by the host, as one that ran past the wall clock was, and so was a Python program that CPython had no
+memory to read (status 1, its line MemoryError, no file opened). A Rust program ends without memory as
+a crash does, and reads as a dissent.
 """
 import errno
 import hashlib
@@ -68,6 +72,24 @@ def fpenv_bits(r):
         return []
     m = FPENV_LINE.fullmatch(r.get("stderr") or "")
     return m.group(1).split() if m else []
+
+
+NOMEM_EXIT = 6
+NOMEM_LINE = re.compile(r"orlog: out of memory\r?\n")
+UNREAD_LINE = re.compile(r"MemoryError\r?\n")       # CPython's own, where it has no memory to read and compile a program
+
+
+def out_of_memory(backend, r):
+    """Whether a program said that the host gave it no memory: status 6, no receipt, and its line alone on stderr. What
+    it had written of its output says nothing. Or whether the interpreter said it of a Python program that it could not
+    read whole: status 1, that one line, and none of the files that the program opens first."""
+    if r.get("receipt") is not None:
+        return False
+    said = r.get("stderr") or ""
+    if r.get("exit") == NOMEM_EXIT:
+        return NOMEM_LINE.fullmatch(said) is not None
+    return (backend == "python" and r.get("exit") == 1 and r.get("out") is None
+            and UNREAD_LINE.fullmatch(said) is not None)
 
 
 VERDICT_KEYS = {"verdict", "valid", "passed", "healthy", "anomaly", "correct", "legal", "safe", "approved",
@@ -123,11 +145,12 @@ def parse_receipt(b):
     return [l for l in lines if not l.startswith("backend ")]
 
 
-BACKEND_LINE = re.compile(rb"^backend [a-z0-9]+\n")
+BACKEND_LINE = re.compile(rb"^backend ([a-z0-9]+)\n")
 
 
-def receipt_core(b):
-    """The receipt's exact bytes with its second line, and only that line, removed; None if the frame is wrong.
+def receipt_core(b, backend=None):
+    """The receipt's exact bytes with its second line, and only that line, removed; None if the frame is wrong. With a
+    backend, that line must hold its name: the arbiter asks each program's receipt for its own, as the court does.
     Agreement is byte equality of cores (red team E7: a CRLF receipt, a missing final LF, or an injected 'backend'
     line had all counted as agreeing, because the comparison went through splitlines and dropped every such line)."""
     head = b"orlog-receipt 0\n"
@@ -135,7 +158,7 @@ def receipt_core(b):
         return None
     rest = b[len(head):]
     m = BACKEND_LINE.match(rest)
-    if m is None:
+    if m is None or backend is not None and m.group(1) != backend.encode("ascii"):
         return None
     core = head + rest[m.end():]
     if not core.endswith(b"\nend\n") or b"\r" in core:
@@ -294,7 +317,8 @@ class Arbiter:
 
     @staticmethod
     def env(tmp):
-        env = dict(os.environ, PYTHONHASHSEED="0", PYTHONUTF8="1")
+        # NO_COLOR: with FORCE_COLOR set, CPython colours the line that UNREAD_LINE is held against
+        env = dict(os.environ, PYTHONHASHSEED="0", PYTHONUTF8="1", NO_COLOR="1")
         if tmp:
             env.update({"TMP": tmp, "TEMP": tmp, "TMPDIR": tmp})
         return env
@@ -476,6 +500,7 @@ class Arbiter:
         comp = compile_bytes(raw)
         w = {"name": name, "compiled": comp.ok}
         if not comp.ok:
+            w["seals"] = {"raw": comp.raw_seal}
             w["refusal"] = {"code": comp.error.code, "line": comp.error.line, "message": comp.error.msg}
             w["door"] = comp.canon.events
             return comp, w, None
@@ -521,9 +546,11 @@ class Arbiter:
                 r = self.run(cmd, "%s-%s" % (RUN_TAG, b), trace=True, cwd=home, tmp=tmp, read_trace=False)
                 r.update({"build": how, "source_sha256": sha(src.encode("utf-8")), "cmd": cmd,
                           "toolchain": toolchain(b)})
+                if out_of_memory(b, r):
+                    r["stopped"] = "the program got no memory from the host (exit %d)" % r["exit"]
                 results[b] = r
             chain = self.verify_chains(comp, rundir, results, homes, run_id)
-            ref_core = receipt_core(ref.receipt())
+            ref_core = receipt_core(ref.receipt(), "reference")
             agree, dissent = [], []
             failed = [b for b in self.backends if results.get(b, {}).get("build") == "FAILED"]
             stopped = [b for b in self.backends if results.get(b, {}).get("stopped")]
@@ -533,7 +560,7 @@ class Arbiter:
             built = [b for b in built if b not in fpenv]
             for b in built:
                 r = results[b]
-                ok = (r.get("receipt") is not None and receipt_core(r["receipt"]) == ref_core and ref_core is not None
+                ok = (r.get("receipt") is not None and ref_core is not None and receipt_core(r["receipt"], b) == ref_core
                       and r.get("out") == bytes(ref.out) and r.get("exit") == 0)
                 (agree if ok else dissent).append(b)
             notes = [{"backend": b, "kind": "BUILD-FAILED", "detail": results[b]["error"][-600:]} for b in failed]
@@ -555,18 +582,23 @@ class Arbiter:
                     seen.broken_off()
                 finally:
                     seen.close()
-                notes += [self.localize(comp, b, ref, results[b], seen.at[b]) for b in dissent]
+                for b in dissent:
+                    try:
+                        notes.append(self.localize(comp, b, ref, results[b], seen.at[b]))
+                    except MemoryError:     # here too
+                        notes.append({"backend": b, "kind": "DIVERGENCE", "first_divergent_event": None, "detail":
+                                      "the place is not known: the arbiter ran out of memory when it wrote it down"})
         finally:
             shutil.rmtree(rundir, ignore_errors=True)
             shutil.rmtree(tmproot, ignore_errors=True)
         # The kind is read over the backends that built. A failed build is reported in build_failed, never counted
         # as a dissent, and never as agreement either: the court holds no claim while one is missing (red team E8;
         # the documentation prosecution's F2, which found failed builds still listed as dissenting).
-        # A backend the host stopped (its wall-clock backstop) is likewise neither a dissent nor an agreement, and so
+        # A backend the host stopped (its wall clock, its memory) is likewise neither a dissent nor an agreement, and so
         # is one that refused the floating-point state at its entry (FPENV-BROKEN, DH-4).
         if dissent:
             kind = ("REFERENCE-DISSENT" if len(dissent) == len(built) and len(built) >= 2 and self._agree_among(
-                [results[b] for b in dissent]) else "BACKEND-DISSENT")
+                {b: results[b] for b in dissent}) else "BACKEND-DISSENT")
         elif stopped:
             kind = "STOPPED-BY-HOST"
         elif fpenv:
@@ -585,7 +617,7 @@ class Arbiter:
             "reference": {"status": ref.status, "output_sha256": sha(bytes(ref.out)), "events": ref.events,
                           "trace_head": ref.head.hex(), "ops": ref.ops,
                           "receipt_core_sha256": sha(ref_core) if ref_core is not None else None},
-            "backends": {b: self._summary(r) for b, r in results.items()},
+            "backends": {b: self._summary(b, r) for b, r in results.items()},
             "agreeing": sorted(agree), "dissenting": sorted(dissent), "dissent_kind": kind,
             "mismatch_notes": notes,
             "chain": chain,
@@ -604,13 +636,14 @@ class Arbiter:
         return it.run()
 
     def _agree_among(self, rs):
-        """Backends agree with each other by the conditions they agree with the reference by, exit status 0 included."""
-        cores = [receipt_core(r.get("receipt")) for r in rs]
-        outs = [r.get("out") for r in rs]
+        """Backends (by name) agree with each other by the conditions they agree with the reference by, exit status 0
+        included."""
+        cores = [receipt_core(r.get("receipt"), b) for b, r in rs.items()]
+        outs = [r.get("out") for r in rs.values()]
         return (cores[0] is not None and all(x == cores[0] for x in cores) and all(o == outs[0] for o in outs)
-                and all(r.get("exit") == 0 for r in rs))
+                and all(r.get("exit") == 0 for r in rs.values()))
 
-    def _summary(self, r):
+    def _summary(self, backend, r):
         """For display. The receipt's hash is of its core, as the reference's is, so the two compare: None when the
         receipt is missing or its frame is wrong (the reporting pass's finding 16, where a CR LF dissent's summary had
         equalled an agreeing run's in every field)."""
@@ -618,7 +651,7 @@ class Arbiter:
             return {"build": "FAILED"}
         rec = parse_receipt(r["receipt"]) if r.get("receipt") else []
         get = lambda k: next((l.split(" ", 1)[1] for l in rec if l.startswith(k + " ")), None)
-        core = receipt_core(r.get("receipt"))
+        core = receipt_core(r.get("receipt"), backend)
         return {"build": r["build"], "toolchain": r.get("toolchain", ""), "source_sha256": r["source_sha256"],
                 "exit": r["exit"], "status": get("status"),
                 "output_sha256": sha(r["out"]) if r.get("out") is not None else None,
@@ -639,7 +672,7 @@ class Arbiter:
                               "The first %d events are equal" % at)
         elif at is None:
             note["first_divergent_event"] = None
-            core = receipt_core(run.get("receipt"))
+            core = receipt_core(run.get("receipt"), backend)
             if run.get("exit") != 0:
                 where = "its exit status"
             elif run.get("out") is None:
@@ -649,7 +682,8 @@ class Arbiter:
             elif run.get("receipt") is None:
                 where = "its receipt is missing"
             elif core is None:
-                where = "its receipt's frame (a CR, a missing final LF, or a backend line missing or added)"
+                where = ("its receipt's frame (a CR, a missing final LF, or a backend line missing, added or of "
+                         "another name)")
             else:
                 where = "its receipt's core"
             note["detail"] = "traces equal; the difference is outside the event chain: %s (exit %s)" % (
@@ -684,10 +718,27 @@ class Arbiter:
         return note
 
 
+def nothing_compared(w):
+    """Why no program was compared with the reference in this witness's data; None where at least one was."""
+    if not w["compiled"]:
+        return "nothing was compared: the text was refused when compiling (%s), so nothing was run" % w["refusal"]["code"]
+    if w["agreeing"] or w["dissenting"]:
+        return None
+    if w["stopped"][:1] == ["arbiter"]:
+        return "no comparison is held: the host stopped the arbiter, and what it had found by then is not kept"
+    if "reference" not in w:
+        return "nothing was compared: the host stopped the %s before that" % w["stopped"][0]
+    return "nothing was compared: no backend's run was there to compare: each failed to build, was stopped by the host " \
+           "or refused its floating-point state"
+
+
 def scope_for(w):
+    why = nothing_compared(w)
     return {
-        "certifies": ["each listed backend's receipt and output were compared byte for byte with the reference's, "
-                      "on this host, in this run"],
+        "certifies": [why] if why else [
+            "the receipt and the output of each backend named under agreeing are the reference's, byte for byte, but for "
+            "the receipt's line that names the backend, on this host, in this run; one named under dissenting differed "
+            "there, left one of the two out, named another backend in its receipt, or ended with another status than 0"],
         "does_not_certify": ["that the law means what its author intended", "that any claim is true",
                              "that the reference interpreter is correct (its authority is declared)",
                              "agreement on any other host, compiler, or version",
@@ -727,7 +778,8 @@ def witness_artifact(w, extra_provenance=None):
             "pythonhashseed": os.environ.get("PYTHONHASHSEED")}
     if extra_provenance:
         prov.update(extra_provenance)
-    art = {"data": w, "provenance": prov, "claim_class": "orlog_cross_backend_agreement_only",
+    art = {"data": w, "provenance": prov, "claim_class": "orlog_nothing_compared" if nothing_compared(w) else
+           "orlog_cross_backend_agreement_only",
            "validity_scope": scope_for(w), "forbidden_interpretations": FORBIDDEN}
     art["chain_hash"] = sha(json.dumps(art, sort_keys=True, ensure_ascii=True).encode())
     return art

@@ -2,9 +2,13 @@
 
 **What it holds.** Every text that version 0 of the language accepted keeps its law bytes and its run. Every text
 version 0 refused keeps its refusal, or becomes accepted. This is MEASURED on the frozen set below and DECLARED for
-every other text, but for those that SPEC §16 (v0.5) names: a text that uses `binary`, `exponent`, `scaled` or `power`
-as a name ran in version 0 and is refused since. No frozen text does, so the gate cannot see it. It is the first rung
-of the roadmap (`research/roadmap-debate/VERDICT.md`), built at the owner's word of 2026-10-26.
+every other text, but for those that SPEC §16 (v0.5) names: a text that has `binary`, `exponent`, `scaled` or `power` as
+the name of a variable or a rule, or as the first word of a procedure's name, ran in version 0 and is refused since.
+SPEC §17 (v0.6) names three more: a claim with its `given` before its `by`, or with two of them; a certificate for a
+clause that holds the claim; and a written list of more than 2^24 items, which the C program could not run. No frozen
+text does any of this, so the gate cannot see it. It is the first rung of the roadmap
+(`research/roadmap-debate/VERDICT.md`),
+built at the owner's word of 2026-10-26.
 
 **Why the run, not only the seal.** A law seal says the law's bytes are the same. It does not say the law does the same
 thing. The plant `say-counts-twice` makes the reference count one more operation per Say: no law seal moves, and 99

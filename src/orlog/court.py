@@ -807,6 +807,10 @@ def panel(comp, witness, ref_receipt_lines, ledger=(), r8=True, registry=None, r
             if sl["declared_leaves"]:
                 row["declared_leaves"] = "rests on %s: declared by name, not ratified; grounds nothing by itself" % (
                     ", ".join("§" + clause_label[c] for c in sl["declared_leaves"]))
+            idle = [c for c in sl["declared_leaves"] if c not in sl["reaches"]]
+            if idle:
+                row["named_not_reached"] = "%s: named as a premise, and the condition does not depend on it" % (
+                    ", ".join("§" + clause_label[c] for c in idle))
         else:
             row["slice"] = sl["slice"] + ": not grounded (R10)"
         base[k] = held

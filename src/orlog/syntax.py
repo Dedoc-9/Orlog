@@ -126,17 +126,41 @@ class Tok:
         return "%s:%s" % (self.kind, self.text)
 
 
+# a sign that the language does not have, and what is written in its place
+NO_SIGN = {"%": "there is no % sign: 10% is written 0.1, and a remainder 'x modulo y'"}
+
+
 def lex(s, line):
     toks, pos = [], 0
     while pos < len(s):
         m = TOKEN_RE.match(s, pos)
         if not m:
-            raise OrlogError("LEX", line, "cannot read %r" % s[pos:pos + 12])
+            raise OrlogError("LEX", line, "cannot read %r%s" % (
+                s[pos:pos + 12], ": " + NO_SIGN[s[pos]] if s[pos] in NO_SIGN else ""))
         kind = m.lastgroup
         if kind != "ws":
             toks.append(Tok(kind, m.group(kind), pos))
         pos = m.end()
     return toks
+
+
+def grouped(toks, at):
+    """What to say where the grammar stopped inside a number whose digits commas group, 1,000 or 1,000,000.5: at its
+    first comma, or at the group behind it. Else '': two items of a list that was read are no such number, and 0,500 is
+    a decimal comma's."""
+    def joined(a, b, c):
+        return (a.kind == c.kind == "num" and b.text == "," and a.end == b.at and b.end == c.at
+                and "." not in a.text and len(c.text.split(".")[0]) == 3)
+    for k in (at - 2, at - 1):
+        if k < 0 or toks[k].text.startswith("0"):
+            continue
+        end = k
+        while end + 2 < len(toks) and joined(*toks[end:end + 3]):
+            end += 2
+        if end > k and len(toks[k].text) <= 3:
+            parts = [t.text for t in toks[k:end + 1]]
+            return "; a comma never groups digits: %s is written %s" % ("".join(parts), "".join(parts[::2]))
+    return ""
 
 
 def whole(digits):
@@ -167,13 +191,14 @@ def read_back(text, toks, spans):
 # ------------------------------------------------------------------ clauses
 class Clause:
     __slots__ = ("id", "label", "parts", "line", "text", "stmt", "children", "parent", "check", "absorbed",
-                 "cost_tracked")
+                 "cost_tracked", "head")
 
     def __init__(self, cid, label, line, text):
         self.id, self.label, self.line, self.text = cid, label, line, text
         self.parts = tuple(whole(p) for p in label.split("."))
         self.stmt, self.children, self.parent, self.check = None, [], None, None
         self.absorbed, self.cost_tracked = False, False
+        self.head = None           # an absorbed Otherwise's: the clause of the If or the Unless that it belongs to
 
 
 class Program:
@@ -303,7 +328,7 @@ def _attach_otherwise(prog, siblings):
             if last_if is None or last_if.stmt.els is not None:
                 raise OrlogError("ORPHAN-OTHERWISE", c.line,
                                  "an Otherwise clause must follow an If or Unless that has no otherwise yet")
-            arm_body = _body(c, st.then)
+            arm_body, c.head = _body(c, st.then), last_if
             if st.kind == "otherwise-if":
                 last_if.stmt.arms.append((st.cond, arm_body, c))
             else:
@@ -449,8 +474,14 @@ class StmtParser:
 
     # -- statements
     def statement(self):
-        st = self.stmt_head(top=True)
-        self.expect_end()
+        try:
+            st = self.stmt_head(top=True)
+            self.expect_end()
+        except OrlogError as e:
+            help_ = grouped(self.t, self.i) if e.code == "SYNTAX" else ""
+            if not help_:
+                raise
+            raise OrlogError(e.code, e.line, e.msg + help_)
         if ast_depth(st) > AST_DEPTH_MAX:
             raise OrlogError("EXPRESSION-DEPTH", self.line, "a statement's expression tree is at most %d deep" %
                              AST_DEPTH_MAX)
@@ -644,17 +675,24 @@ class StmtParser:
         self.eat("we", "claim", "that")
         cond = self.expr()
         oracle = ("computation",)
-        named = False
+        named = given = False
         premises = []
-        while self.op(","):
+        while self.op(","):             # ', by ...', then ', given ...', each at most once (SPEC §17 item 1)
             self.i += 1
             if self.at("by"):
                 if named:
                     raise OrlogError("SYNTAX", self.line, "a claim names one oracle (red team E15)")
+                if given:
+                    raise OrlogError("SYNTAX", self.line, "a claim's ', by ...' stands before its ', given §...' "
+                                     "(SPEC §17)")
                 self.i += 1
                 oracle = self.oracle()
                 named = True
             elif self.at("given"):
+                if given:
+                    raise OrlogError("SYNTAX", self.line, "a claim has one ', given §...', and it names all the "
+                                     "premises: ', given §1 and §2' (SPEC §17)")
+                given = True
                 self.i += 1
                 premises.append(self.ref())
                 while self.op(",") and self.peek(1) is not None and self.peek(1).kind == "ref":

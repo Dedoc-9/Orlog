@@ -28,9 +28,9 @@ Never smooth one away to make a run agree, and never count agreement as proof.
   computes Fix in exact rationals and Float in the host's binary64 arithmetic, but SPEC §16's two operations in exact
   rationals too) is the authority, by declaration. That is not proven, and it is not a vote. The backends must match it
   byte for byte. A backend that disagrees is a dissent the arbiter localizes to its first divergent event.
-- **What the language is:** `SPEC.md`, read with its amendments §11 (v0.1), §12 (v0.2), §13 (v0.3), §14 (v0.4) and
-  §16 (v0.5), which govern the body where they differ, and `RUNTIME-SPEC.md`. Version 1, the open run, is §15,
-  drafted in `research/run-1/` and governing nothing until it is built into `SPEC.md`.
+- **What the language is:** `SPEC.md`, read with its amendments §11 (v0.1), §12 (v0.2), §13 (v0.3), §14 (v0.4),
+  §16 (v0.5) and §17 (v0.6), which govern the body where they differ, and `RUNTIME-SPEC.md`. Version 1, the open run, is
+  §15, drafted in `research/run-1/` and governing nothing until it is built into `SPEC.md`.
 - **What the owner has ruled:** `research/run-1/RULINGS.md`, each ruling quoted whole with what it fixes and what it
   leaves open. A reviewer's text is a proposal until he rules it; an open question stays open until he rules it.
 - **Where the specification and the code disagree,** that is a finding, and neither is presumed right. Settle it in
@@ -138,7 +138,7 @@ All pull requests follow the PR Verification Discipline (`docs/engineering/relea
 | anything | `python -B tests/selftest.py` (`--backends python` without compilers) | `ORLOG SELFTEST n/n`; read every FAIL line, and when a row fails, check first whether its expectation is stale |
 | what a law means or does: the door, the front end, the reference, the receipt, the numeric semantics | the self-test; `python -B tests/compat.py check --jobs 8`; `python -B tests/corpus_seals.py <the last pushed commit>` | `COMPAT-0 HELD`: every frozen text same, newly accepted (refused at v0) or settled. A DIFFERS line is a change of a v0 text's meaning: repair it, or declare it in `tests/compat/settled.json` with its amendment. COMPAT-0 sees neither timings, memory, the arbiter nor the backends (`tests/compat/README.md`) |
 | the door (`canon.py`) | the self-test, then `python -B court/redteam-eng/doorfuzz.py 60000 5` | `0 distinct minimal counterexamples` |
-| the front end (`syntax.py`, `sema.py`, `front.py`) | the self-test; `python -B tests/compare_probes.py` and `python -B tests/compare_probes.py --dir probes3`; `python -B tests/diff_twin.py --n 3000 --seed 1`; `python -B tests/random_laws.py`; `python -B tests/corpus_seals.py fc19339` | the probes: 0 different (settled ones named); the random laws: 0 differ; the differential run: only the signatures of the readings SPEC §14 settled against the twin (items 6, 7 and 9; `evidence/difftwin-n3000-seed1.txt`), any other explained in writing; the corpus's law seals all equal. A new or removed compile code changes SPEC §13's table in the same change, and the self-test holds the table to the source |
+| the front end (`syntax.py`, `sema.py`, `front.py`) | the self-test; `python -B tests/compare_probes.py`, then the same with `--dir probes3` and with `--dir probes4`; `python -B tests/diff_twin.py --n 3000 --seed 1`; `python -B tests/random_laws.py`; `python -B tests/corpus_seals.py fc19339` | the probes: 0 different (settled ones named); the random laws: 0 differ; the differential run: only the signatures of the readings SPEC §14 settled against the twin (items 6, 7 and 9; `evidence/difftwin-n3000-seed1.txt`), any other explained in writing; the corpus's law seals all equal. A new or removed compile code changes SPEC §13's table in the same change, and the self-test holds the table to the source |
 | the numeric semantics (`numeric_ref.py`) | `python -B src/gen_vectors.py` and `python -B src/gen_vectors_scale.py`, then both runtimes' vector checks below on `vectors/runtime-vectors.txt` and on `vectors/runtime-vectors-scale.txt`, then `python -B tests/vectors_independent.py`, then the self-test | `RUNTIME VECTORS 20015 / 20015` and `RUNTIME VECTORS 14390 / 14390` from each runtime at both optimization levels (or the new counts, said); `VECTORS AGREE WITH THE DERIVATION, THE HAND TABLE AND THE PUBLISHED DIGESTS` with every plant CAUGHT. The derivation (`tests/numeric_oracle.py`) imports only `fractions` and holds no float: its fence is checked, never widened |
 | the C runtime (`rt_c/`) | from the root, with a `work/` folder made first (git ignores it): `clang -std=c99 -pedantic -Wall -Wextra -O2 -ffp-contract=off -fno-fast-math rt_c/test_rt.c -o work/test_rt.exe`, then `work/test_rt.exe vectors/runtime-vectors.txt work` (the second argument is the folder its chain files go to: without it they overwrite the tracked `rt_c/chain-*.txt`), then the same at `-O0`; then `python -B tests/asan_c.py` and `python -B tests/asan_c.py --plant`, from the root; then the self-test | `RUNTIME VECTORS 20015 / 20015` twice, outputs byte-identical; `ASAN C n/n clean`; `plant free-before-copy: CAUGHT`; the `memory` row flat and its plant caught. A text or list the runtime makes has one owner, a variable's slot or the temp stack (E21): never let a store free before it copies, and never add a maker of heap texts or lists that does not push onto the temp stack |
 | the Rust runtime (`rt_rs/`) | from the root, with `work/` made: `rustc --edition 2021 -O rt_rs/test_rt.rs -o work/test_rt_rs.exe`, then `work/test_rt_rs.exe vectors/runtime-vectors.txt`, then the same without `-O` | `RUNTIME VECTORS 20015 / 20015` twice, outputs byte-identical |
@@ -146,7 +146,7 @@ All pull requests follow the PR Verification Discipline (`docs/engineering/relea
 | a generator or `lower.py` | the self-test | the corpus four-way identical; codegen identical under two hash seeds; every backend plant caught; the lowering row still REFERENCE-DISSENT |
 | the arbiter | the self-test; `python -B tests/race_arbiter.py` | the receipt rows (E7), the masking row (E8), the non-ASCII work folder (E11), one run folder per arbitration with every run in it, and its plants, the race of 16, BUILD-FAILED counted neither way, the host budget's stop at the same operation twice, each of the four agreement conditions failed alone by a mutant backend, the stand-in compiler and the cached Python source; the race of 48 all `NONE`, no folder left. A verdict may depend only on the law, the backends' builds and their runs: never on a file another arbitration could write, and never on a cached program built by another toolchain |
 | the court or its record | the self-test; `python -B tests/court_monotone.py --jobs 8`; `python -B court/build_record.py && python -B court/judge.py` | the court rows, R8's and R10's among them; `COURT R8 ONE-SIDED: 0 gained` and `COURT R10 ONE-SIDED: 0 gained`, each with both its plants caught; after a change to `slice.py` or `lower.py`, `python -B tests/slice_oracle.py --compat` prints `SLICE ORACLE HELD: 0 differences`, its three plants as named; `court/VERDICT.txt` recomputed, never typed. A rule that withholds is measured one-sided over COMPAT-0's frozen texts and the court's fixtures. A rule that grants needs its own rows, never only a count. Never give a rule a module switch that rows set before reading: a row must read the value `orl.py` reads (the reporting pass's finding 1) |
-| what `orl.py` prints or exits with | the self-test (its `orl.py court` rows run the command in process) | the run's status and integrity first, every key a row holds, exit 2 over a dissent, a failed build or a host stop, and 3 where the host stopped the reference or the comparison itself. A law's own refusal exits 0 under `run` and `court` alike until the owner rules otherwise |
+| what `orl.py` prints or exits with | the self-test (its `orl.py court` rows run the command in process) | the run's status and integrity first, every key a row holds, and the exit statuses of section 4a |
 | the specification | the self-test and the probes | the phase-table row; a settled reading recorded in `settled.json` |
 | a draft of SPEC §15 (`research/run-1/`) | `python -B research/run-1/twin-r7/clause_diff.py OLD NEW` | its output, unchanged, in the new draft's `twin-r7/DRAFT-N-CHANGES.md`, beside a reason for every change; and every earlier `DRAFT-N-CHANGES.md` reproduced by the same command |
 | a ruling on SPEC §15 | `python -B research/run-1/twin-r7/ar_compute.py N` (N is the set; the script refuses any draft but the one its set names, by sha256) | its output, unedited, in that ruling's `twin-r7/AR-*.md`, and every earlier set reproduced byte for byte. A new set is added to the script, never computed by hand |
@@ -157,6 +157,25 @@ each builds in a folder of its own and removes it, and what lies in `build/` is 
 use it again: `tests/compat.py history` and `tests/corpus_seals.py` an older commit's `src/`, in `build/compat-src-*` and
 `build/seals-*`, taken as it stands, so remove a folder that was cut short; `tests/diff_twin.py` its results, in
 `work/difftwin/cache.json`, while neither implementation's source has changed.
+
+### 4a. What `orl.py` exits with
+
+| status | when |
+|---|---|
+| 0 | every execution asked for agreed and was verified, or the command did what it says |
+| 1 | the text is refused when compiling; a file cannot be read or written; a ledger or a registry is broken; `ratify` writes nothing; the output was closed before all of it was printed (a `ratify` may have written its line by then) |
+| 2 | something did not agree or was not verified: a dissent, a failed build, a broken event chain, a receipt that cannot be read, a backend or the chain verifier that the host stopped, a backend that refused its floating-point state. Or the command line is wrong |
+| 3 | the host stopped the reference or the comparison: its budget or its memory ran out, and there is no verdict |
+| 5 | the law refused in its run (a guard, a refuted claim, an overflow, its fuel), and every execution asked for agreed on it: `run` and `court` alike |
+
+With several files `run` exits with 3 before 2 before 1 before 5. The words on the screen are the same as before status 5.
+A generated program that is started by itself has statuses of its own, 0 after a law's own refusal too
+(`RUNTIME-SPEC.md` section 1). A fault of `orl.py` itself ends in Python's traceback, which has status 1 too.
+
+`run --witness DIR` writes `DIR/NAME.witness.json` for `NAME.orl`. An older file of that name is removed first, also
+where the command then runs nothing, so that it does not stand for this run. It stays if it is itself one of the files
+to be read, or if the system does not say which file it is; if it cannot be removed, the command says so and runs
+nothing; and if the command line cannot be read, nothing is touched.
 
 ## 5. Environment
 
@@ -246,6 +265,12 @@ use it again: `tests/compat.py history` and `tests/corpus_seals.py` an older com
 - **A check that also writes is not a check.** A script that both edited the theorem ledger and checked it added its
   note a second time when it was run again. Keep checks read-only, and edits in a script of their own that refuses to
   apply twice.
+- **A decimal here is not a float.** A decimal literal is Fix, a fixed-point number (Q31.32), unless the text says
+  `Decimals are floats` (SPEC §5). Sums of Int and of Fix are exact, so another grouping of a sum never changes its
+  value; it can only change whether a partial sum leaves the type (OVERFLOW). In a text with floats the grouping is
+  part of the result: with a = 1.0, b = 10000000000000000.0, c = -10000000000000000.0 and d = 1.0, `a + b + c + d`
+  is 1.0 and `(a + b) + (c + d)` is 0.0. Read which kind of number a text uses before you apply a remark about
+  floating point to it, and never regroup a sum of floats to get under EXPRESSION-DEPTH.
 
 ## 8. Privacy
 

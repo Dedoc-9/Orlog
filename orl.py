@@ -1,7 +1,8 @@
 """Orlog OL-0 command line.
 
   python orl.py run FILE... [--show] [--backends python,c99,rust] [--witness DIR] [--workdir DIR]
-                        runs each law on the reference and the backends and compares; --show prints what it says
+                        runs each law on the reference and the backends and compares; --show prints what it says;
+                        --witness writes DIR/NAME.witness.json for NAME.orl and removes an older one first
   python orl.py check FILE            the door, the law, the seals, the notes on literals and readings; runs nothing
   python orl.py court FILE [--backends LIST] [--ledger PATH] [--registry PATH] [--json FILE] [--workdir DIR]
                         runs the law, and says of each claim what it rests on
@@ -10,6 +11,11 @@
                         [--certificate SHA256:NAME] [--ledger PATH]        a person's act
   python orl.py ratify-theorem NAME --note TEXT [--ledger PATH]            a person's act
   python orl.py ratify-certificate --record ID --note TEXT [--registry PATH] [--ledger PATH]   a person's act
+
+Exit status, for a script that calls it (AGENTS.md section 4a has the table): 0 all agreed; 1 the text is refused, a
+file cannot be read, a ledger or a registry is broken, or nothing was written; 2 something did not agree or was not
+verified, or the command line is wrong; 3 the host stopped the reference or the comparison; 5 the law refused in its
+run, and every execution agreed on it.
 """
 import argparse
 import errno
@@ -58,11 +64,33 @@ def cmd_check(a):
     print("text-seal %s" % comp.text_seal)
     print("law-seal  %s (%s)" % (comp.law_seal, comp.seal_words))
     for n in comp.an.notes:
-        print("note %s §%s: %s %s as %s (%s)" % (n["note"], n["clause"], n["literal"], "read" if n["note"] == "READ-AS"
-                                                 else "stored", n["stored"], n["rule"]))
+        print("note %s §%s: %s" % (n["note"], n["clause"], note_words(n)))
     print("clauses %d, claims %d, line checks verified %d" % (len(comp.prog.clauses), len(comp.an.claims),
                                                                comp.prog.line_checks))
     return 0
+
+
+def note_words(n):
+    """A compile note: what is written, and what the language takes it for."""
+    return "%s %s as %s (%s)" % (n["literal"], "read" if n["note"] in ("READ-AS", "WHOLE-ROOT", "NO-TURN") else "stored",
+                                 n["stored"], n["rule"])
+
+
+def say_conflict(ref):
+    """Under a RULE-CONFLICT: the rule, and its two values by the clauses that give them, a text in quotes. Of a long value
+    60 characters are shown, and the first one that differs is always among them."""
+    if ref.conflict:
+        name, two, text = ref.conflict
+        a, b = (v.decode("utf-8") for _, v in two)
+        differ = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+        at = 0 if differ < 60 else differ - 30
+        said = []
+        for (label, _), v in zip(two, (a, b)):
+            part = v[at:at + 60]
+            said += ["%s%s%s" % ("... " if at else "", '"%s"' % part if text else part, " ..." if len(v) > at + 60 else ""),
+                     label]
+        print("    the rule '%s' has two values here: %s by §%s and %s by §%s%s; 'notwithstanding' would put one before the "
+              "other" % ((name,) + tuple(said) + (" (a NaN equals nothing, not itself either)" if a == b else "",)))
 
 
 def say_notes(comp, door=True):
@@ -81,9 +109,8 @@ def say_notes(comp, door=True):
         said = ["NO-CLAUSE: the text has no clause, so nothing is run; were its line ends lost?"]
     said += ["%s at line %s, column %s: %s" % (e["rule"], e["line"], e["col"], e["reason"]) for e in comp.canon.events
              if e["cls"] == "NOTE" and e["rule"] != "JOINER-IN-FREE-TEXT" and door and line in (None, e["line"])]
-    said += ["%s at §%s: %s %s as %s (%s)" % (n["note"], n["clause"], n["literal"], "read" if n["note"] == "READ-AS"
-                                              else "stored", n["stored"], n["rule"])
-             for n in notes if n["note"] != "LITERAL-ROUNDED" and line in (None, at[n["clause"]])]
+    said += ["%s at §%s: %s" % (n["note"], n["clause"], note_words(n)) for n in notes
+             if n["note"] != "LITERAL-ROUNDED" and line in (None, at[n["clause"]])]
     seen = {}
     for s in said:
         kind = s.split(" ")[0]
@@ -95,26 +122,72 @@ def say_notes(comp, door=True):
         print("    NOTE and %s more: orl.py check prints each" % ", ".join(more))
 
 
+LAW_REFUSED = 5         # a law refused in its run, and every execution agreed on it: 4 is a generated program's own
+
+
+def witness_path(a, name):
+    return os.path.join(a.witness, name + ".witness.json")
+
+
+def file_ids(paths):
+    """The files behind these paths as the system knows them, however a path is written: a link, another letter case and
+    Windows' longer forms lead to the same one. A path that leads to none, or may not be looked at, is left out."""
+    out = set()
+    for p in paths:
+        try:
+            s = os.stat(p)
+        except (OSError, ValueError):
+            continue
+        out.add((s.st_dev, s.st_ino))
+    return out
+
+
+def write_witness(a, name, w):
+    """One run's witness, if one was asked for: also of a text that was refused and of a run that the host stopped,
+    where it says that nothing was compared."""
+    if a.witness:
+        art = witness_artifact(w)
+        with open(witness_path(a, name), "wb") as fh:
+            fh.write(json.dumps(art, indent=1, sort_keys=True, ensure_ascii=True).encode("ascii"))
+
+
 def cmd_run(a):
     names = [os.path.splitext(os.path.basename(f))[0] for f in a.files]
+    given, kept = file_ids(a.files), False
+    for name in dict.fromkeys(names) if a.witness else ():  # an older run's must not stand for this one, however it ends
+        old = witness_path(a, name)
+        if file_ids([old]) - given:         # one that is itself to be read stays, also where the command then fails;
+            # and so does one of which the system does not say which file it is
+            try:
+                os.remove(old)
+            except OSError as e:            # the others go all the same
+                print("cannot remove the older witness %s: %s" % (old, e.strerror))
+                kept = True
+    if kept:
+        print("nothing was run")
+        return 1
     if a.witness and len(set(os.path.normcase(n) for n in names)) != len(names):
         print("two of these files have one name, and a witness is named after its file: nothing was run")
-        return 1
+        return 2
     raws = [read(f) for f in a.files]       # all of them first: a file that is not there is found before one runs
+    if a.witness:
+        os.makedirs(a.witness, exist_ok=True)
     wd = a.workdir or os.path.join(ROOT, "build", "runs")
     os.makedirs(wd, exist_ok=True)
     arb = Arbiter(wd, backends=a.backends or BACKENDS)
-    worst = 0
+    worst, refused = 0, False
     for raw, name in zip(raws, names):
         comp, w, ref = arb.arbitrate(raw, name)
         if not comp.ok:
             print("%-18s REFUSED %s at line %s" % (name, w["refusal"]["code"], w["refusal"]["line"]))
             print("    " + w["refusal"]["message"])
             say_notes(comp)
+            write_witness(a, name, w)
             worst = max(worst, 1)
             continue
         if ref is None:                     # the host's budget stopped the reference: no verdict, no receipt
             print("%-18s law %s  %s" % (name, comp.seal_words, w["mismatch_notes"][0]["detail"]))
+            write_witness(a, name, w)
             worst = max(worst, 3)
             continue
         line = "%-18s law %s  ref %s  agree [%s]  dissent [%s] %s" % (
@@ -124,26 +197,25 @@ def cmd_run(a):
         line += ("  refused the floating-point state at entry [%s]" % ",".join(w["fpenv_broken"])
                  if w.get("fpenv_broken") else "")
         if ref.status.startswith("REFUSED "):       # the receipt names a clause by its number, its author by its label
+            refused = True
             c = comp.prog.clauses[int(ref.status.split(" ")[2]) - 1]
             line += "\n    refused at §%s, line %d: %s" % (c.label, c.line + comp.canon.lead, c.text if len(c.text) <= 200
                                                          else c.text[:200] + " ...")
         print(line)
+        say_conflict(ref)
         say_notes(comp)
         for n in w["mismatch_notes"]:
             print("    NOTE %s" % json.dumps(n, sort_keys=True))
         for x in w["chain"]["verifier"]:    # agreement does not look at the trace, and the court refuses a broken chain
             if not x.startswith("VERIFIED "):
                 print("    CHAIN %s" % x)
+                worst = max(worst, 2)
         if a.show:
             sys.stdout.write(bytes(ref.out).decode("utf-8"))
-        if a.witness:
-            os.makedirs(a.witness, exist_ok=True)
-            art = witness_artifact(w)
-            with open(os.path.join(a.witness, name + ".witness.json"), "wb") as fh:
-                fh.write(json.dumps(art, indent=1, sort_keys=True, ensure_ascii=True).encode("ascii"))
+        write_witness(a, name, w)
         if w["dissenting"] or w.get("build_failed") or w.get("stopped") or w.get("fpenv_broken"):
             worst = max(worst, 2)
-    return worst
+    return worst or (LAW_REFUSED if refused else 0)
 
 
 def cmd_court(a):
@@ -175,10 +247,11 @@ def cmd_court(a):
         p = panel(comp, w, ref.receipt(), ledger, registry=registry)
     except ReceiptBroken as e:              # fail closed: no reading over a broken receipt, never a traceback
         print(str(e))
-        return 1
+        return 2
     # the run first: a refusal outside every claim, and a backend that did not build, were invisible in the reading
     # and the exit status (the reporting pass's finding 6)
     print("run %s" % p["summary"]["run"])
+    say_conflict(ref)
     print("integrity %s" % p["summary"]["integrity"])
     say_notes(comp)
     for what, path in (("ledger", a.ledger), ("registry", a.registry)):     # named, mistyped, and read as empty
@@ -188,6 +261,7 @@ def cmd_court(a):
         print("%s  %s" % (r["clause"], r["text"]))
         for k in ("channel", "integrity", "evaluation", "condition", "theorem", "ratification", "cost", "cost_reading",
                   "external_bits", "ground", "support", "cycle", "slice", "reaches", "undeclared", "declared_leaves",
+                  "named_not_reached",
                   "grounding", "grounded_by", "ground_premises", "claim_seal"):
             if k in r:
                 print("    %-13s %s" % (k, r[k]))
@@ -207,8 +281,10 @@ def cmd_court(a):
         with open(a.json, "wb") as fh:
             fh.write(json.dumps(court_artifact(comp, p, registry, ledger), indent=1, sort_keys=True).encode("ascii"))
     # as 'run' does: a dissent, a backend that did not build, a run the host stopped and a backend that refused the
-    # floating-point state at its entry exit 2. A law's own refusal exits 0 under both, which is the owner's to rule
-    return 2 if (w["dissenting"] or w.get("build_failed") or w.get("stopped") or w.get("fpenv_broken")) else 0
+    # floating-point state at its entry exit 2; then a law's own refusal, 5 (the owner's ruling NV-3)
+    if w["dissenting"] or w.get("build_failed") or w.get("stopped") or w.get("fpenv_broken"):
+        return 2
+    return LAW_REFUSED if ref.status.startswith("REFUSED ") else 0
 
 
 def cmd_stamp(a):

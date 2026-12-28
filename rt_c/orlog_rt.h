@@ -114,8 +114,8 @@ typedef struct { int64_t *v; uint64_t len, cap; } orl_list;
 
 static const char orl__hexd[17] = "0123456789abcdef";
 
-/* A misuse of the runtime by the generated code, or an allocation that fails:
-   neither is a refusal of the contract. Message on stderr, exit status 3. */
+/* A misuse of the runtime by the generated code: no refusal of the contract.
+   Message on stderr, exit status 3. */
 static inline void orl__fatal(const char *what) {
     fputs("orlog: runtime error: ", stderr);
     fputs(what, stderr);
@@ -123,15 +123,22 @@ static inline void orl__fatal(const char *what) {
     exit(3);
 }
 
+/* An allocation that fails: the host's stop, neither a refusal nor a misuse.
+   This line alone on stderr, exit status 6, and no receipt (RUNTIME-SPEC 1). */
+static inline void orl__no_memory(void) {
+    fputs("orlog: out of memory\n", stderr);
+    exit(6);
+}
+
 static inline void *orl__alloc(size_t n) {
     void *p = malloc(n ? n : 1);
-    if (p == NULL) orl__fatal("out of memory");
+    if (p == NULL) orl__no_memory();
     return p;
 }
 
 static inline void *orl__regrow(void *q, size_t n) {
     void *p = realloc(q, n ? n : 1);
-    if (p == NULL) orl__fatal("out of memory");
+    if (p == NULL) orl__no_memory();
     return p;
 }
 

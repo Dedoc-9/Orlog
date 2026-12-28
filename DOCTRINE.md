@@ -243,7 +243,8 @@ are a fork from the lineage, for the owner to rule on.
 - **Narrowed** (court L15).
   - "Impossible by construction" is DECLARED; the twin and the arbiter hold it.
   - Losslessness is measured on one program: three spellings, one law-seal.
-  - The law includes identifier names (variables, rules, procedures), so renaming changes the law-seal.
+  - The law includes identifier names (variables, rules, procedures), so renaming changes the law-seal, but for the
+    name of a For's counter, which is not in the law (SPEC §9).
 - **Prior art** (N19, N20): ALGOL 60's reference, publication and hardware representations; Catala's
   language-dependent keywords; Dhall's semantic hashes; Unison's content-addressed definitions.
 - **Evidence.** MEASURED here: three spellings, three text-seals, one law-seal. A clean-room twin written from the
@@ -284,7 +285,7 @@ are a fork from the lineage, for the owner to rule on.
     belong to a part, a loop's place first, and the nesting count and the statement's tree each defined once.
 - **Evidence.** MEASURED here (`evidence/`):
   - the clean-room twin's hand-worked probes are all met: 163 from its second round and 128 from its third, five of
-    them as settled against the twin, each with its reason;
+    them as settled against the twin, each with its reason; and 70 from its fourth, on SPEC §17, all as it worked them;
   - differential runs against the round-3 twin: 0 disagreements on 20,221 programs, 221 seeds and 20,000 mutants
     (seed 1). With the round-3 probes and the E21 fixtures as seeds (20,353 programs), 47 of 48 disagreements are the
     three readings §14 settled against the twin, and the 48th timed out and, rerun without a limit, gave
@@ -368,12 +369,16 @@ trustworthiness of Ørlǫg's ground is not auditable by reading code.
      on. A constant (a variable every definition of which is a Let, or a Set of a whole variable, reading no state)
      or a rule definition in that slice must be covered: by the claim's own clause, a clause it cites, a premise, or
      a premise's own slice. A premise may name such a definition (`given §1`), as a declared leaf: the claim's
-     ratification signs it by name, and it grounds nothing by itself. Anything else uncovered reads
+     ratification signs it by name, and it grounds nothing by itself. A definition that is named though the condition
+     does not depend on it is said so (`named_not_reached`), which changes no standing. Anything else uncovered reads
      UNDECLARED-DEPENDENCY, and what the slicer cannot compute reads UNRESOLVED; both withhold GROUNDED and nothing
      else. `orl.py court` prints both graphs, the declared one first. The plankton parable's §6 is the case: two
      constants nothing names. A constant written inline in an If (`If c, set k to 8.`) is asked for too, where the claim
      can rest on it. No premise can name the If (PREMISE-TARGET), so to be declared it is written in a block, as a
-     clause of its own.
+     clause of its own. A variable's statements in clauses of their own are read apart from those inline in an If:
+     where all of the first are such definitions, their clauses are asked for, though an inline statement makes the
+     variable no constant. After `Let k be 1.` and `If true, increase k by 1.` the Let is still called a constant. That
+     withholds more than the definition above asks for, and grants nothing.
    - **What is still not.** A declared constant's value: a RESOLVED slice says only that what the condition can
      depend on is named, never that it is right. A dependence the lowering drops: the slice is of the lowered
      program, which the reference never runs, so a lowering defect the slicer reads faithfully is invisible to it
@@ -449,7 +454,8 @@ Other evidence:
 - **Corpus:** four-way identity on every program in `examples/` (the `corpus` rows), including chaos, physics, the
   falling body and the Aztec counts; the law seals of the 11 there when it was recorded are unchanged under the front ends of 83eb044 and fc19339 (`evidence/corpus-seals.txt`).
 - **Twin:** round 1, 23/23 identical after #37; rounds 2 and 3, 291 hand-worked probes, all met, five of them as
-  settled against the twin (`evidence/probes-run.txt`, `evidence/probes3-run.txt`).
+  settled against the twin (`evidence/probes-run.txt`, `evidence/probes3-run.txt`); round 4, 70 more, worked before the
+  reference had what they ask, all met since (`evidence/probes4-first-run.txt`, `evidence/probes4-run.txt`).
 - **Compiler determinism:** the compiler's output (law bytes and three sources) is identical under two hash seeds.
 - **The arbiter's race:** 48 arbitrations at once in one work folder, three times, all agreeing, no run folder left
   (`evidence/race-after.txt`).
@@ -554,7 +560,8 @@ Edition 1's list stands, and the court adds:
   plant made in memory from the code it holds (`tests/plants.py`), and the plant is that regression, never a stand-in.
 - **COMPAT-0 holds the results of its frozen texts, and nothing else.** Every text version 0 accepted keeps its law
   bytes and its reference receipt: MEASURED on 3,361 texts, DECLARED for the rest but for those that use one of the
-  four words SPEC §16 reserved as a name, which are refused since. It sees no timing, no memory over a
+  four words SPEC §16 reserved as a name, or one of the three things SPEC §17 refuses, which are refused since. It
+  sees no timing, no memory over a
   long run, no defect of the arbiter, no backend, no door event and no court reading, and it freezes what one commit
   did, defects included (`tests/compat/README.md`).
 - **The language is bounded.** Clauses nest at most 24 deep, loops at most 16 within one body, expressions at most 24
@@ -573,7 +580,12 @@ Edition 1's list stands, and the court adds:
   - *The bound.* Live text is at most (text variables + the text temporaries along one chain of active statements
     + the builder) × 2^24 bytes, and lists likewise with × 8. The bound is DECLARED in general and MEASURED for
     these programs. It covers texts and lists, not the stack, the code or the host's allocator.
-  - A run that still exhausts memory does not finish, and the arbiter reports the C backend as dissenting.
+  - A run that still exhausts memory does not finish. A C or a Python program that is refused memory says so (status 6,
+    RUNTIME-SPEC §1), and the arbiter reads the host's stop, not a dissent (since 2026-12-28). So it does where CPython
+    says it in one line while it reads the program. Where too little is left for that line or for the start, a Python or
+    a C program ends as a crash does, and a Rust program without memory with the status of an abort. A program that the
+    system kills instead, as Linux mostly does when its memory or a container's limit runs out, says nothing. All these
+    are still reported as dissenting.
 - **Which of two faults is reported.** SPEC §13 fixes it everywhere but in one place: within a statement, SYNTAX and
   the nesting part of EXPRESSION-DEPTH are met in the order of a left-to-right predictive reading of the grammar.
   That the reference parser is such a reader is DECLARED.
@@ -589,8 +601,12 @@ Edition 1's list stands, and the court adds:
   corpus by the reference oracle; it is the slice of the lowered program, so a dependence the lowering drops is not
   seen by it.
 - **A host stop is not a verdict.** STOPPED-BY-HOST names what the host stopped. The reference or the arbiter: its
-  budget or its memory ran out, and nothing is held, no receipt and no refusal. A backend or the chain verifier: the
-  wall clock ran out, the host did not start it, or the verifier died. All but the budget depend on the host.
+  budget or its memory ran out, and nothing is held, no receipt and no refusal. (Where the system kills `orl.py` itself
+  for want of memory, nothing is said at all: the shell's status is the only sign.) A backend or the chain verifier: the
+  wall clock ran out, the host did not start it, a C or a Python program was refused memory and said so, or the verifier
+  died. All but the budget depend on the host. One thing is given up for this: a C or a Python program that by a fault
+  of its own asks for more memory than any host has is read as stopped too, and not as dissenting, whatever it had
+  written before. It agrees with nothing either: `run` exits with 2, and the court holds no claim.
 
 ## 9. Forks for the owner (nothing decided here, except where marked)
 
