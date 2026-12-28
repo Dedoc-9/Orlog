@@ -1,9 +1,9 @@
 **A.4, a cost counter read between two runs of its clause, and after them (NV-4; REREAD-1's C8 before).**
 
 Produced by `research/rust-core/gen_worked_10.py` from the reference: `src/orlog/interp.py` sha256
-7d13b19304fea5f2bb49f5d63d0c1a57499916ba08dbff0edba39330c0444675,
+b229cfdfde466a023d8f001fd91c7cc49ddd67fefe54d8dd60d08601f322e102,
 `src/orlog/sema.py` sha256
-2e9a71a8ff8e06d36af1c8e642f90e094062393131e152cffea0753642274869.
+66ac2d35335634c1616a0b8a9176624a981ef2ebf18045e1da1662ec2f1ff373.
 
 The text:
 ```
