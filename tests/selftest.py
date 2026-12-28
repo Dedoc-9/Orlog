@@ -6227,8 +6227,8 @@ def arbiter_fault_rows(workdir, backends):
     row(ok, "orl.py run --witness: with two files both older witnesses are gone where the command fails; each one that cannot "
         "be removed is named, nothing is run, the command ends with 1, and the other is gone all the same", "" if ok else told)
     for name, old, new in (
-            ("the-first-older-witness-alone", "        if not file_ids([old]) & given:", "        if name == names[0] and "
-             "not file_ids([old]) & given:"),
+            ("the-first-older-witness-alone", "        if file_ids([old]) - given:", "        if name == names[0] and "
+             "file_ids([old]) - given:"),
             ("one-that-stays-keeps-the-others", "                kept = True\n", "                return 1\n"),
             ("one-that-stays-and-a-run-all-the-same", "    if kept:\n", "    if False:\n"),
             ("nothing-was-run-not-said", '        print("nothing was run")\n', ""),
@@ -6248,10 +6248,13 @@ def arbiter_fault_rows(workdir, backends):
         spelled = [os.path.join(there, ".", "x.witness.json")]
         if os.name == "nt":                 # a network path has a longer form of its own
             spelled.append("\\\\?\\UNC" + full[1:] if full.startswith("\\\\") else "\\\\?\\" + full)
+        with open(second, "wb") as fh:
+            fh.write(five)
         try:
             if not os.path.lexists(link):
                 os.symlink(full, link)
-            spelled.append(link)
+            with open(link, "rb"):          # Windows may make one that it then does not follow
+                spelled.append(link)
         except (OSError, NotImplementedError):
             pass
         for said in spelled:
@@ -6272,53 +6275,63 @@ def arbiter_fault_rows(workdir, backends):
         code, _ = cli("run", first, other, absent, "--witness", there, orl=orl)
         got.append((code, os.path.exists(second), os.path.exists(other)))
         want = [(1, True), (1, True), (0, True), (1, True)] * len(spelled) + [(1, False, True)]
-        return got == want, str(got), link in spelled
-    ok, told, linked = given_too()
+        return got == want, str(got), spelled[1:]
+    ok, told, others = given_too()
     row(ok, "orl.py run --witness: a file that it is asked to read is not removed as an older witness, however its path is "
         "written; it is read, and where another file is not there it keeps its bytes; a file of the same name in another "
         "folder saves none", "" if ok else told)
-    for name, new in (("a-file-to-be-read-removed", "if True:"),
+    for name, new in (("a-file-to-be-read-removed", "if file_ids([old]):"),
                       ("a-file-to-be-read-known-by-its-path", "if os.path.exists(old) and os.path.abspath(old) not in map("
                        "os.path.abspath, a.files):"),
-                      ("a-file-to-be-read-known-by-its-last-name", "if not file_ids([old]) & given and os.path.basename("
-                       "old) not in map(os.path.basename, a.files):")):
-        ok, told, _ = given_too(planted("orl.py", [("if not file_ids([old]) & given:", new)]))
-        plant(name, not ok, "under the plant: " + told)
+                      ("a-file-to-be-read-known-by-its-last-name", "if file_ids([old]) - given and os.path.basename(old) "
+                       "not in map(os.path.basename, a.files):")):
+        ok, told, _ = given_too(planted("orl.py", [("if file_ids([old]) - given:", new)]))
+        plant(name, not ok, "under the plant: " + told, equivalent=name.endswith("by-its-path") and not others)
     for name, old, new, same in (("the-files-behind-a-missing-one-forgotten", "ValueError):\n            continue\n",
                                   "ValueError):\n            break\n", False),
-                                 ("a-link-taken-for-a-file-of-its-own", "s = os.stat(p)", "s = os.lstat(p)", not linked)):
+                                 ("a-link-taken-for-a-file-of-its-own", "s = os.stat(p)", "s = os.lstat(p)",
+                                  not any(p.endswith("link.orl") for p in others))):
         ok, told, _ = given_too(planted("orl.py", [(old, new)]))
         plant(name, not ok, "under the plant: " + told, equivalent=same)    # no link could be made here
 
-    def one_file(orl=None):
-        """file_ids over a made-up os.stat: two disks that number a file alike, a disk that numbers all its files 0, and
-        two files that this account may not look at."""
-        m, real = orl or planted("orl.py", []), os.stat
-        made = {"a": (1, 7), "b": (2, 7), "c": (3, 0), "d": (3, 0), "e": None, "f": None}
+    def unsure(orl=None):
+        """What the system does not tell apart is not removed: over a made-up os.stat that numbers every file 0, and one that
+        lets nobody look at x.witness.json. That file is once a law to be read, in another spelling, and once an older witness."""
+        there, real, got = os.path.join(workdir, "fault-unsure"), os.stat, []
+        os.makedirs(there, exist_ok=True)
+        first, second = os.path.join(there, "x.orl"), os.path.join(there, "x.witness.json")
+        full = os.path.abspath(second)
+        if os.name == "nt":
+            full = "\\\\?\\UNC" + full[1:] if full.startswith("\\\\") else "\\\\?\\" + full
 
-        class Stat:
-            def __init__(self, dev, ino):
-                self.st_dev, self.st_ino = dev, ino
+        def numbered_0(p, *a, **kw):
+            r = list(real(p, *a, **kw))[:10]
+            return os.stat_result(r[:1] + [0] + r[2:])
 
-        def stat(p, *a, **kw):
-            if p not in made:
-                return real(p, *a, **kw)
-            if made[p] is None:
+        def refused(p, *a, **kw):
+            if str(p).endswith("x.witness.json"):
                 raise PermissionError(13, "Permission denied", p)
-            return Stat(*made[p])
-        os.stat = stat
-        try:
-            return "".join(x + y for x, y in ("aa", "ab", "cc", "cd", "ee", "ef") if m.file_ids([x]) & m.file_ids([y]))
-        finally:
-            os.stat = real
-    got = one_file()
-    row(got == "aaccee", "orl.py run --witness: files of one number on two disks are two files, and so are two on a disk that "
-        "numbers its files 0; one that this account may not look at is still known by its path", got)
-    for name, old, new in (("a-file-known-by-its-number-alone", "out.add((disk, ", "out.add((0, "),
-                           ("files-numbered-0-taken-for-one", "number or os.path.normcase(os.path.realpath(p))", "number"),
-                           ("one-that-may-not-be-looked-at-forgotten", "            disk = number = 0\n", "            continue\n")):
-        got = one_file(planted("orl.py", [(old, new)]))
-        plant(name, got != "aaccee", "under the plant one file: " + got)
+            return real(p, *a, **kw)
+        for stat in (numbered_0, refused):
+            for files in ((first, full), (first,)):
+                for path in (first, second):
+                    with open(path, "wb") as fh:
+                        fh.write(five)
+                os.stat = stat
+                try:
+                    code, _ = cli("run", *files, os.path.join(there, "absent.orl"), "--witness", there, orl=orl)
+                finally:
+                    os.stat = real
+                got.append((code, os.path.exists(second)))
+        return got == [(1, True)] * 4, str(got)
+    ok, told = unsure()
+    row(ok, "orl.py run --witness: where the system does not say which file one is, none is removed", "" if ok else told)
+    for name, old, new in (
+            ("a-file-without-a-number-known-by-its-path", "out.add((s.st_dev, s.st_ino))",
+             "out.add((s.st_dev, s.st_ino or os.path.normcase(os.path.realpath(p))))"),
+            ("one-that-may-not-be-looked-at-removed", "if file_ids([old]) - given:", "if not file_ids([old]) & given:")):
+        ok, told = unsure(planted("orl.py", [(old, new)]))
+        plant(name, not ok, "under the plant: " + told)
     ok, told = witnessed(module=planted(ARBITER_PY, [("    why = nothing_compared(w)\n", "    why = None\n")]))
     plant("a-witness-that-says-compared", not ok, "with the reason left out it certifies: " + told[told.index(
         "the receipt"):][:60])

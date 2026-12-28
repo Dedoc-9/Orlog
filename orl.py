@@ -1,7 +1,8 @@
 """Orlog OL-0 command line.
 
   python orl.py run FILE... [--show] [--backends python,c99,rust] [--witness DIR] [--workdir DIR]
-                        runs each law on the reference and the backends and compares; --show prints what it says
+                        runs each law on the reference and the backends and compares; --show prints what it says;
+                        --witness writes DIR/NAME.witness.json for NAME.orl and removes an older one first
   python orl.py check FILE            the door, the law, the seals, the notes on literals and readings; runs nothing
   python orl.py court FILE [--backends LIST] [--ledger PATH] [--registry PATH] [--json FILE] [--workdir DIR]
                         runs the law, and says of each claim what it rests on
@@ -130,18 +131,14 @@ def witness_path(a, name):
 
 def file_ids(paths):
     """The files behind these paths as the system knows them, however a path is written: a link, another letter case and
-    Windows' longer forms lead to the same one. A path that leads to none is left out. Where a disk numbers its files 0
-    or this account may not look, the path itself has to do."""
+    Windows' longer forms lead to the same one. A path that leads to none, or may not be looked at, is left out."""
     out = set()
     for p in paths:
         try:
             s = os.stat(p)
-            disk, number = s.st_dev, s.st_ino
-        except (FileNotFoundError, NotADirectoryError, ValueError):
+        except (OSError, ValueError):
             continue
-        except OSError:
-            disk = number = 0
-        out.add((disk, number or os.path.normcase(os.path.realpath(p))))
+        out.add((s.st_dev, s.st_ino))
     return out
 
 
@@ -159,11 +156,10 @@ def cmd_run(a):
     given, kept = file_ids(a.files), False
     for name in dict.fromkeys(names) if a.witness else ():  # an older run's must not stand for this one, however it ends
         old = witness_path(a, name)
-        if not file_ids([old]) & given:     # one that is itself to be read stays, also where the command then fails
+        if file_ids([old]) - given:         # one that is itself to be read stays, also where the command then fails;
+            # and so does one of which the system does not say which file it is
             try:
                 os.remove(old)
-            except (FileNotFoundError, NotADirectoryError):
-                pass                        # there is none
             except OSError as e:            # the others go all the same
                 print("cannot remove the older witness %s: %s" % (old, e.strerror))
                 kept = True
