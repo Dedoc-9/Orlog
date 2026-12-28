@@ -21,8 +21,9 @@ A compiled backend that refuses the floating-point state it finds at its entry (
 FPENV-BROKEN line naming the failing bits, nothing written; DH-4) is reported for that backend as
 FPENV-BROKEN: it computed nothing, so it is neither an agreement nor a dissent.
 A C or a Python program that got no memory (status 6, one line that says so, no receipt) was stopped
-by the host, as one that ran past the wall clock was. A Rust program ends without memory as a crash
-does, and reads as a dissent.
+by the host, as one that ran past the wall clock was, and so was a Python program that CPython had no
+memory to read (status 1, its line MemoryError, no file opened). A Rust program ends without memory as
+a crash does, and reads as a dissent.
 """
 import errno
 import hashlib
@@ -89,6 +90,15 @@ def out_of_memory(backend, r):
         return NOMEM_LINE.fullmatch(said) is not None
     return (backend == "python" and r.get("exit") == 1 and r.get("out") is None
             and UNREAD_LINE.fullmatch(said) is not None)
+
+
+def output_so_far(r, whole):
+    """What the note of a program without memory says of the output it had written, beside the reference's whole one. No
+    reading rests on it: such a program is stopped, and neither agrees nor dissents."""
+    if not r.get("out"):
+        return ""
+    return "; the output it had written is %sthe beginning of the reference's" % (
+        "" if whole.startswith(r["out"]) else "not ")
 
 
 VERDICT_KEYS = {"verdict", "valid", "passed", "healthy", "anomaly", "correct", "legal", "safe", "approved",
@@ -316,7 +326,8 @@ class Arbiter:
 
     @staticmethod
     def env(tmp):
-        env = dict(os.environ, PYTHONHASHSEED="0", PYTHONUTF8="1")
+        # NO_COLOR: with FORCE_COLOR set, CPython colours the line that UNREAD_LINE is held against
+        env = dict(os.environ, PYTHONHASHSEED="0", PYTHONUTF8="1", NO_COLOR="1")
         if tmp:
             env.update({"TMP": tmp, "TEMP": tmp, "TMPDIR": tmp})
         return env
@@ -545,7 +556,8 @@ class Arbiter:
                 r.update({"build": how, "source_sha256": sha(src.encode("utf-8")), "cmd": cmd,
                           "toolchain": toolchain(b)})
                 if out_of_memory(b, r):
-                    r["stopped"] = "the program got no memory from the host (exit %d)" % r["exit"]
+                    r["stopped"] = "the program got no memory from the host (exit %d)%s" % (
+                        r["exit"], output_so_far(r, bytes(ref.out)))
                 results[b] = r
             chain = self.verify_chains(comp, rundir, results, homes, run_id)
             ref_core = receipt_core(ref.receipt(), "reference")
@@ -723,7 +735,7 @@ def nothing_compared(w):
     if w["agreeing"] or w["dissenting"]:
         return None
     if w["stopped"][:1] == ["arbiter"]:
-        return "no comparison was finished: the host stopped the arbiter, and nothing of what it had begun is held"
+        return "no comparison is held: the host stopped the arbiter, and what it had found by then is not kept"
     if "reference" not in w:
         return "nothing was compared: the host stopped the %s before that" % w["stopped"][0]
     return "nothing was compared: no backend's run was there to compare: each failed to build, was stopped by the host " \
@@ -736,7 +748,7 @@ def scope_for(w):
         "certifies": [why] if why else [
             "the receipt and the output of each backend named under agreeing are the reference's, byte for byte, but for "
             "the receipt's line that names the backend, on this host, in this run; one named under dissenting differed "
-            "there, left one of the two out, or ended with another status than 0"],
+            "there, left one of the two out, named another backend in its receipt, or ended with another status than 0"],
         "does_not_certify": ["that the law means what its author intended", "that any claim is true",
                              "that the reference interpreter is correct (its authority is declared)",
                              "agreement on any other host, compiler, or version",

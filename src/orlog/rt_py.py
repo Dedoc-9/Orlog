@@ -1,10 +1,22 @@
 # ---- ORLOG OL-0 PYTHON RUNTIME (pasted at the top of every generated Python program) ----
 # Bit-level algorithms, written apart from the reference's rationals (numeric_ref.py).
+import os as _os
+import sys as _sys
+
+
+def _no_memory(kind, e, tb):
+    """No memory ends the program as in C: the host's stop, status 6, its line written past the interpreter's own
+    buffers. It stands before all else, for the imports below and the opening of the files take memory too."""
+    if not issubclass(kind, MemoryError):
+        return _sys.__excepthook__(kind, e, tb)
+    _os.write(2, b"orlog: out of memory\n")
+    _os._exit(6)
+
+
+_sys.excepthook = _no_memory
 import hashlib as _hashlib
 import math as _math
-import os as _os
 import struct as _struct
-import sys as _sys
 
 _I64_MIN = -(1 << 63)
 _I64_MAX = (1 << 63) - 1
@@ -73,13 +85,9 @@ def _dec(mag_int, frac_num, frac_den_pow2):
 
 def _cannot_go_on(kind, e, tb):
     """A file that cannot be written ends the program as in C and Rust: status 2, one line on stderr, no receipt of a
-    result. Not sys.exit: the interpreter would try the same write again as it closes its files. No memory ends it as
-    in C: the host's stop, status 6, its line written past the interpreter's own buffers."""
-    if issubclass(kind, MemoryError):
-        _os.write(2, b"orlog: out of memory\n")
-        _os._exit(6)
+    result. Not sys.exit: the interpreter would try the same write again as it closes its files."""
     if not issubclass(kind, OSError):
-        return _sys.__excepthook__(kind, e, tb)
+        return _no_memory(kind, e, tb)
     _sys.stderr.write("cannot write: %s\n" % e)
     _sys.stderr.flush()
     _os._exit(2)

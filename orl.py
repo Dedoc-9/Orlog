@@ -140,10 +140,16 @@ def write_witness(a, name, w):
 def cmd_run(a):
     names = [os.path.splitext(os.path.basename(f))[0] for f in a.files]
     given = [os.path.normcase(os.path.realpath(f)) for f in a.files]
-    for name in set(names) if a.witness else ():    # an older run's must not stand for this one, however this one ends
+    kept = []
+    for name in dict.fromkeys(names) if a.witness else ():  # an older run's must not stand for this one, however it ends
         old = witness_path(a, name)
-        if os.path.exists(old) and os.path.normcase(os.path.realpath(old)) not in given:    # never a file to be read
-            os.remove(old)
+        try:
+            if os.path.exists(old) and os.path.normcase(os.path.realpath(old)) not in given:    # never a file to be read
+                os.remove(old)
+        except OSError as e:                # the others go all the same
+            kept.append(e)
+    if kept:
+        raise kept[0]
     if a.witness and len(set(os.path.normcase(n) for n in names)) != len(names):
         print("two of these files have one name, and a witness is named after its file: nothing was run")
         return 2

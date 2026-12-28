@@ -1275,7 +1275,7 @@ def slip_rows():
             setattr(SYNTAX, attr, kept)
         plant(name, len(bad) == n, "without it: %s" % "; ".join(bad)[:200])
     # and the number is said only where there is one: at the place where the grammar stopped, its groups of three whole
-    others = ("Say 10,00", "Say 1, 000", "Say 1000,000", "Say the length of the list 1,000 and 2, 5", "Say 5 5", "Say 1.5,000",
+    others = ("Say 10,00", "Say 1, 000", "Say 1 ,000", "Say 1000,000", "Say the length of the list 1,000 and 2, 5", "Say 5 5", "Say 1.5,000",
               "Say 0,500", "Let xs be the list 100,200 300", "Let xs be the list 1,200 foo")
 
     def told_wrongly():
@@ -1286,7 +1286,8 @@ def slip_rows():
         "place refused are not told of a grouped number", "; ".join(wrong))
     for name, old, new, n in (("a-group-before-the-place-refused", "for k in (at - 2, at - 1):",
                                "for k in range(max(0, at - 3), min(at + 1, len(toks) - 2)):", 2),
-                              ("a-decimal-comma-read-as-a-group", ' or toks[k].text.startswith("0"):', ":", 1)):
+                              ("a-decimal-comma-read-as-a-group", ' or toks[k].text.startswith("0"):', ":", 1),
+                              ("a-blank-before-the-comma-overlooked", "a.end == b.at and ", "", 1)):
         kept = SYNTAX.grouped
         SYNTAX.grouped = planted("src/orlog/syntax.py", [(old, new)]).grouped
         try:
@@ -1465,7 +1466,12 @@ RUNTIME_REFUSALS = [
     ("NOT-FINITE", prog("§1 Decimals are floats.", "§2 Let z be 0.0.", "§3 Say (1.0 / z) as an integer.")),
     ("NEGATIVE-SQRT", prog("§1 Let a be -4.", "§2 Say the square root of a.")),
     ("NO-EXPONENT", prog("§1 Decimals are floats.", "§2 Let z be 0.0.", "§3 Say the binary exponent of z.")),
+    ("LIST-TOO-LONG", prog("§1 Say 1.", "§2 Let xs be a list of 16777217 copies of 0.", "§3 Say the length of xs.")),
 ]
+# the bound of a list in each runtime, and without it
+NO_LIST_BOUND = {"python": ("_LIST_MAX = 1 << 24\n", "_LIST_MAX = 1 << 62\n"),
+                 "c99": ("#define ORL_LIST_MAX   ((uint64_t)1 << 24)\n", "#define ORL_LIST_MAX   ((uint64_t)1 << 62)\n"),
+                 "rust": ("pub const ORL_LIST_MAX: usize = 1 << 24;\n", "pub const ORL_LIST_MAX: usize = 1 << 62;\n")}
 
 
 def runtime_refusal_rows(arb):
@@ -1477,6 +1483,13 @@ def runtime_refusal_rows(arb):
         ok = comp.ok and st.startswith("REFUSED %s " % code) and len(w["agreeing"]) == len(arb.backends)
         row(ok, "runtime refusal %s: the reference and [%s] stop at the same event with the same code"
             % (code, ",".join(w.get("agreeing", []))), "" if ok else json.dumps(w.get("mismatch_notes"))[:400])
+    law = prog("§1 Say 1.", "§2 Let xs be a list of %d copies of 0." % (2 ** 61 - 1), "§3 Say the length of xs.")
+    for b in arb.backends:                  # so long a list that no host has room for it: nothing is filled
+        old, new = NO_LIST_BOUND[b]
+        w = Arbiter(arb.workdir, backends=(b,), mutate=mutate_with(b, lambda src: src.replace(old, new))).arbitrate(
+            law, "no-bound")[1]
+        plant("a-runtime-without-the-bound-of-a-list-%s" % b, w["agreeing"] == [] and b in w["stopped"] + w["dissenting"],
+              "it does not agree: %s, %s" % (w["dissent_kind"], w["mismatch_notes"][0].get("detail", "")[:140]))
 
 
 def list_text_rows():
@@ -6120,11 +6133,12 @@ def arbiter_fault_rows(workdir, backends):
             fh.write(src)
 
     def witnessed(orl=None, module=ARB):
-        """[(status, claim class, first words of what the witness certifies)], and whether an older one was left."""
+        """[(status, claim class, what the witness certifies)], and whether an older one was left."""
         got = []
         cases = [("fault-refused", {}), ("fault-runs", dict(ops_budget=2)), ("fault-runs", dict(arbiter=Unbuilt)),
                  ("fault-runs", dict(mutate=no_room)), ("fault-runs", {}), ("fault-last", dict(arbiter=Halting)),
-                 ("fault-absent", {}), ("fault-runs", dict(and_too=os.path.join(wit, "fault-runs.orl")))]
+                 ("fault-absent", {}), ("fault-runs", dict(and_too=os.path.join(wit, "fault-runs.orl"))),
+                 ("fault-runs", never)]
         for name, kw in cases:
             and_too = [kw["and_too"]] if "and_too" in kw else []
             kw = {k: v for k, v in kw.items() if k != "and_too"}
@@ -6141,30 +6155,66 @@ def arbiter_fault_rows(workdir, backends):
             with open(path, "rb") as fh:
                 art = json.loads(fh.read().decode("ascii"))
             got.append((code, "an older one", "") if not art else (
-                code, art["claim_class"], " ".join(art["validity_scope"]["certifies"][0].split(" ")[:9])))
+                code, art["claim_class"], " | ".join(art["validity_scope"]["certifies"])))
         nothing, some = "orlog_nothing_compared", "orlog_cross_backend_agreement_only"
-        return got == [
-            (1, nothing, "nothing was compared: the text was refused when compiling"),
-            (3, nothing, "nothing was compared: the host stopped the reference before"),
-            (2, nothing, "nothing was compared: no backend's run was there to"),
-            (3, nothing, "no comparison was finished: the host stopped the arbiter,"),
-            (0, some, "the receipt and the output of each backend named"),
-            ("TRACEBACK RuntimeError", "none", ""), (1, "none", ""), (2, "none", "")], str(got)
+        compared = ("the receipt and the output of each backend named under agreeing are the reference's, byte for byte, but "
+                    "for the receipt's line that names the backend, on this host, in this run; one named under dissenting "
+                    "differed there, left one of the two out, named another backend in its receipt, or ended with another "
+                    "status than 0")
+        want = [
+            (1, nothing, "nothing was compared: the text was refused when compiling (SYNTAX), so nothing was run"),
+            (3, nothing, "nothing was compared: the host stopped the reference before that"),
+            (2, nothing, "nothing was compared: no backend's run was there to compare: each failed to build, was stopped by "
+                         "the host or refused its floating-point state"),
+            (3, nothing, "no comparison is held: the host stopped the arbiter, and what it had found by then is not kept"),
+            (0, some, compared), ("TRACEBACK RuntimeError", "none", ""), (1, "none", ""), (2, "none", ""), (2, some, compared)]
+        return got == want, "; ".join("%s" % (g,) for g, x in zip(got, want) if g != x)[:300]
     ok, told = witnessed()
     row(ok, "orl.py run --witness: of a refused text, of a run whose reference the host stopped and of one whose backends "
-        "did not build there is a witness, which says that nothing was compared and why; an older witness of that name "
-        "is gone even where the command itself fails, a file is not there or two have one name", "" if ok else told)
+        "did not build there is a witness, which says that nothing was compared and why; of a dissent there is one too, which "
+        "says what was compared; an older witness of that name is gone even where the command itself fails, a file is not "
+        "there or two have one name", "" if ok else told)
     for name, away in (("no-witness-of-a-refused-text", ("            write_witness(a, name, w)\n            worst = max("
                                                          "worst, 1)\n", "            worst = max(worst, 1)\n")),
                        ("no-witness-of-a-stopped-run", ("            write_witness(a, name, w)\n            worst = max("
                                                         "worst, 3)\n", "            worst = max(worst, 3)\n")),
-                       ("an-older-witness-left", ("    for name in set(names) if a.witness else ():",
+                       ("no-witness-of-a-dissent", (
+                           '            sys.stdout.write(bytes(ref.out).decode("utf-8"))\n        write_witness(a, name, w)\n',
+                           '            sys.stdout.write(bytes(ref.out).decode("utf-8"))\n        if not w["dissenting"]:\n'
+                           '            write_witness(a, name, w)\n')),
+                       ("an-older-witness-left", ("    for name in dict.fromkeys(names) if a.witness else ():",
                                                   "    for name in ():")),
                        ("an-older-witness-left-by-an-early-end", (
-                           "    for name in set(names) if a.witness else ():", "    for name in set(names) if a.witness "
+                           "    for name in dict.fromkeys(names) if a.witness else ():", "    for name in names if a.witness "
                            "and all(os.path.isfile(f) for f in a.files) else ():"))):
         ok, told = witnessed(planted("orl.py", [away]))
         plant(name, not ok, "under the plant: " + told[:230])
+
+    def two_older(orl=None):
+        """Two older witnesses, and a command that fails before it runs: which are left. The first may be one that cannot be
+        removed: a folder of that name, on every system."""
+        got = []
+        for first_is_a_folder in (False, True):
+            there = os.path.join(workdir, "fault-two-%d-%d" % (first_is_a_folder, orl is not None and id(orl)))
+            first, second = (os.path.join(there, n + ".witness.json") for n in ("fault-runs", "fault-absent"))
+            os.makedirs(first if first_is_a_folder else there, exist_ok=True)
+            for path in (second,) if first_is_a_folder else (first, second):
+                with open(path, "wb") as fh:
+                    fh.write(b"{}")
+            code, out = cli("run", *[os.path.join(workdir, n + ".orl") for n in ("fault-runs", "fault-absent")],
+                            "--witness", there, orl=orl)
+            got.append((code, os.path.exists(first), os.path.exists(second)))
+        return got == [(1, False, False), (1, True, False)], str(got)
+    ok, told = two_older()
+    row(ok, "orl.py run --witness: with two files both older witnesses are gone where the command fails; one that cannot be "
+        "removed ends it with 1, and the other is gone all the same", "" if ok else told)
+    for name, old, new in (
+            ("the-first-older-witness-alone", "            if os.path.exists(old) and ", "            if name == names[0] and "
+             "os.path.exists(old) and "),
+            ("one-that-stays-keeps-the-others", "            kept.append(e)\n", "            raise\n")):
+        ok, told = two_older(planted("orl.py", [(old, new)]))
+        plant(name, not ok, "under the plant: " + told)
+
     def given_too(orl=None):
         """A file with a witness's name among the files to be read, spelled in another way: a shell's `laws/*` does that."""
         there, got = os.path.join(workdir, "fault-given"), []
@@ -6184,14 +6234,21 @@ def arbiter_fault_rows(workdir, backends):
     ok, told = given_too()
     row(ok, "orl.py run --witness: a file that it is asked to read is not removed as an older witness, however its path is "
         "written; it is read, and where another file is not there it keeps its bytes", "" if ok else told)
-    for name, new in (("a-file-to-be-read-removed", "        if os.path.exists(old):    #"),
-                      ("a-file-to-be-read-known-by-its-spelling", "        if os.path.exists(old) and old not in a.files:    #")):
+    for name, new in (("a-file-to-be-read-removed", "if os.path.exists(old):    #"),
+                      ("a-file-to-be-read-known-by-its-spelling", "if os.path.exists(old) and old not in a.files:    #")):
         ok, told = given_too(planted("orl.py", [(
-            "        if os.path.exists(old) and os.path.normcase(os.path.realpath(old)) not in given:    #", new)]))
+            "if os.path.exists(old) and os.path.normcase(os.path.realpath(old)) not in given:    #", new)]))
         plant(name, not ok, "under the plant: " + told)
     ok, told = witnessed(module=planted(ARBITER_PY, [("    why = nothing_compared(w)\n", "    why = None\n")]))
     plant("a-witness-that-says-compared", not ok, "with the reason left out it certifies: " + told[told.index(
         "the receipt"):][:60])
+    for name, old, new in (
+            ("a-dissents-witness-says-nothing-was-compared", '    if w["agreeing"] or w["dissenting"]:\n        return None\n',
+             '    if w["agreeing"]:\n        return None\n'),
+            ("a-dissenting-program-called-equal", 'each backend named under agreeing are', 'each backend named under dissenting are'),
+            ("a-stopped-arbiter-that-kept-all", "and what it had found by then is not kept", "and what it had found by then is kept")):
+        ok, told = witnessed(module=planted(ARBITER_PY, [(old, new)]))
+        plant(name, not ok, "under the plant: " + told[:230])
 
     # 14a. a law's own refusal: 5, and behind every 1, 2 and 3 when several files are run (NV-3)
     refusals = {"guard": ("MUST-FAILED", prog("§1 It must hold that 1 = 2.")),
@@ -6219,15 +6276,17 @@ def arbiter_fault_rows(workdir, backends):
             ("guard whole", {}), ("whole guard", {}), ("guard text", {}), ("text guard", {}),
             ("guard whole", dict(mutate=spoils)),
             ("guard long", dict(ops_budget=1000)), ("long text", dict(ops_budget=1000)),
-            ("long whole", dict(ops_budget=1000, mutate=spoils)))]
+            ("long whole", dict(ops_budget=1000, mutate=spoils)),
+            ("long whole", dict(ops_budget=1000, mutate=chains["never written"])))]
         courts = [cli("court", at[n], orl=orl, **kw)[0] for n, kw in (
             ("long", dict(ops_budget=1000)), ("late guard", dict(mutate=spoils)))]
-        return (all(v == (5, 5, True, True) for v in got.values()) and mixed == [5, 5, 1, 1, 2, 3, 3, 3]
+        return (all(v == (5, 5, True, True) for v in got.values()) and mixed == [5, 5, 1, 1, 2, 3, 3, 3, 3]
                 and courts == [3, 2]), "%s; mixed %s; court %s" % ({k: v[:2] for k, v in got.items()}, mixed, courts)
     ok, told = own_ok()
     row(ok, "orl.py run and court: a law's own refusal on which all agree exits 5, for a guard, a refuted claim, an "
         "overflow, spent fuel and a conflict of rules; with several files a 1, a 2 or a 3 goes before it, and 5 before 0; "
-        "a 3 is not lowered by a later file, and in the court a dissent goes before the law's refusal", "" if ok else told)
+        "a 3 is not lowered by a later file, a refused text, a dissent or a broken chain, and in the court a dissent goes "
+        "before the law's refusal", "" if ok else told)
     for name, old, new in (
             ("a-refused-law-exits-0", "    return worst or (LAW_REFUSED if refused else 0)\n", "    return worst\n"),
             ("the-greatest-number-wins", "    return worst or (LAW_REFUSED if refused else 0)\n",
@@ -6235,6 +6294,8 @@ def arbiter_fault_rows(workdir, backends):
             ("a-refused-text-lowers-the-status", "            worst = max(worst, 1)\n", "            worst = 1\n"),
             ("a-dissent-lowers-the-status", 'w.get("fpenv_broken"):\n            worst = max(worst, 2)\n',
              'w.get("fpenv_broken"):\n            worst = 2\n'),
+            ("a-broken-chain-lowers-the-status", '                print("    CHAIN %s" % x)\n                worst = max(worst, 2)\n',
+             '                print("    CHAIN %s" % x)\n                worst = 2\n'),
             ("the-court-exits-2-over-a-stopped-reference", '        print(w["mismatch_notes"][0]["detail"])\n        return 3\n',
              '        print(w["mismatch_notes"][0]["detail"])\n        return 2\n'),
             ("the-courts-refusal-before-a-dissent", '    if w["dissenting"] or w.get("build_failed") or w.get("stopped") or '
@@ -6288,25 +6349,70 @@ def arbiter_fault_rows(workdir, backends):
         "" if ok else told)
     ok, told = no_memory(planted(ARBITER_PY, [("                if out_of_memory(b, r):\n", "                if False:\n")]).Arbiter)
     plant("no-memory-read-as-a-dissent", not ok, "with its status not read, the run says: " + told)
-    ok, told = no_memory(alter=lambda src: src.replace("    if issubclass(kind, MemoryError):\n", "    if False:\n").replace(
+    ok, told = no_memory(alter=lambda src: src.replace("    if not issubclass(kind, MemoryError):\n", "    if True:\n").replace(
         'fputs("orlog: out of memory\\n", stderr);\n    exit(6);', 'fputs("orlog: out of memory\\n", stderr);\n    exit(3);'))
     plant("no-memory-without-a-status", not ok, "with the status that a misuse has, or a traceback's: " + told)
 
-    def unread(arbiter_cls=Arbiter):
+    early = [spoilt(("\n%s\n" % old, "\n%s\n" % new)) for old, new in (
+        ("import hashlib as _hashlib", "raise MemoryError"),
+        ('            self.receipt = open(argv[2], "wb")      # at the start, as the C and Rust runtimes do',
+         "            raise MemoryError"))]
+
+    def from_the_start(alter=lambda src: src):
+        return [Arbiter(workdir, backends=("python",), mutate=lambda b, src, m=m: alter(m(b, src))).arbitrate(
+            joins, "fault")[1]["dissent_kind"] for m in early]
+    got = from_the_start()
+    row(got == ["STOPPED-BY-HOST"] * 2, "arbiter: a Python program that gets no memory for its own imports, or where it opens "
+        "its files, says so with status 6 as well", str(got))
+    got = from_the_start(lambda src: src.replace("\n_sys.excepthook = _no_memory\n", "\n"))
+    plant("no-memory-heard-too-late", got == ["BACKEND-DISSENT"] * 2, "with it heard only once the files are open: %s" % got)
+
+    def in_colour(arbiter_cls=Arbiter):
+        """CPython's own line for an error without a place, as it writes it where it cannot read a program, while the
+        host asks for colours."""
+        own = "import os, sys\nsys.__excepthook__(MemoryError, MemoryError(), None)\nsys.stderr.flush()\nos._exit(1)\n"
+        kept = {k: os.environ.pop(k, None) for k in ("FORCE_COLOR", "NO_COLOR")}
+        os.environ["FORCE_COLOR"] = "1"
+        try:
+            w = arbiter_cls(workdir, backends=("python",), mutate=lambda b, src: own).arbitrate(joins, "fault")[1]
+        finally:
+            os.environ.pop("FORCE_COLOR")
+            os.environ.update({k: v for k, v in kept.items() if v is not None})
+        return w["dissent_kind"], w["mismatch_notes"][0].get("stderr", "")
+    got = in_colour()
+    row(got[0] == "STOPPED-BY-HOST", "arbiter: CPython's line MemoryError is read as such where FORCE_COLOR asks for colours "
+        "too", str(got))
+    got = in_colour(planted(ARBITER_PY, [(', NO_COLOR="1")', ")")]).Arbiter)
+    plant("the-line-in-colour", got[0] == "BACKEND-DISSENT", "handed on, the variable colours it: %r" % (got,))
+
+    def unread(module=ARB):
         """Stand-ins for CPython without the memory to read the program and for a program that says it has none, and for
-        others that end alike and are neither."""
+        others that end alike and are neither: how each is read, with its note's words. And the reading by itself, of the
+        same end by a C program and of the line with words behind it."""
         alone = "import os\nos.write(2, b'MemoryError\\n')\nos._exit(1)\n"
         said = alone.replace("MemoryError", "orlog: out of memory").replace("_exit(1)", "_exit(6)")
         opened = "import sys\nopen(sys.argv[1], 'wb').close()\n"
         held = "import sys\nwith open(sys.argv[2], 'wb') as fh:\n    fh.write(b'orlog-receipt-0\\n')\n"
+        wrote = "import sys\nwith open(sys.argv[1], 'wb') as fh:\n    fh.write(%r)\n"
         ends = (alone, said, opened + alone, "raise MemoryError\n", held + alone, held + said,
-                "import os\nos._exit(6)\n")
-        return [arbiter_cls(workdir, backends=("python",), mutate=lambda b, src, e=e: e).arbitrate(joins, "fault")[1][
-            "dissent_kind"] for e in ends]
-    want = ["STOPPED-BY-HOST"] * 2 + ["BACKEND-DISSENT"] * 5
-    row(unread() == want, "arbiter: a Python program that CPython had no memory to read (status 1, the line MemoryError and "
+                "import os\nos._exit(6)\n", wrote % b"x" + said, wrote % b"y" + said)
+        got = []
+        for e in ends:
+            w = module.Arbiter(workdir, backends=("python",), mutate=lambda b, src, e=e: e).arbitrate(joins, "fault")[1]
+            got.append(w["dissent_kind"] + ("" if w["dissenting"] else ": " + w["mismatch_notes"][0]["detail"]))
+        by_itself = [module.out_of_memory(b, {"exit": 1, "stderr": s, "out": None, "receipt": None}) for b, s in (
+            ("python", "MemoryError\n"), ("c99", "MemoryError\n"), ("rust", "MemoryError\n"),
+            ("python", "MemoryError\nand more\n"), ("python", "MemoryError: Parser stack overflowed\n"))]
+        return got, by_itself
+    stop = "STOPPED-BY-HOST: the program got no memory from the host (exit %d)%s"
+    far = "; the output it had written is %sthe beginning of the reference's"
+    want = ([stop % (1, ""), stop % (6, "")] + ["BACKEND-DISSENT"] * 5 + [stop % (6, far % ""), stop % (6, far % "not ")],
+            [True] + [False] * 4)
+    got = unread()
+    row(got == want, "arbiter: a Python program that CPython had no memory to read (status 1, the line MemoryError alone and "
         "no file) is the host's stop; one that had opened its files, left a traceback or a receipt, or ended with status 6 "
-        "and no word is a dissent", str(unread()))
+        "and no word is a dissent, and so is a C program with that line; the note names the status, and whether the output "
+        "written by then is the beginning of the reference's", "" if got == want else str(got))
     for name, old, new in (("an-unread-program-read-as-a-dissent", '    return (backend == "python" and r.get("exit") == 1',
                             '    return (backend == "none" and r.get("exit") == 1'),
                            ("a-program-that-ran-read-as-unread", ' and r.get("exit") == 1 and r.get("out") is None\n',
@@ -6314,9 +6420,16 @@ def arbiter_fault_rows(workdir, backends):
                            ("no-memory-by-its-status-alone", "        return NOMEM_LINE.fullmatch(said) is not None\n",
                             "        return True\n"),
                            ("no-memory-though-a-receipt", '    if r.get("receipt") is not None:\n        return False\n'
-                            '    said =', "    said =")):
-        got = unread(planted(ARBITER_PY, [(old, new)]).Arbiter)
-        plant(name, got != want, "under the plant: %s" % got)
+                            '    said =', "    said ="),
+                           ("an-unread-program-of-any-backend", '    return (backend == "python" and r.get("exit") == 1',
+                            '    return (r.get("exit") == 1'),
+                           ("words-behind-the-line-overlooked", "UNREAD_LINE.fullmatch(said)", "UNREAD_LINE.match(said)"),
+                           ("a-note-with-another-status", '(exit %d)%s" % (\n                        r["exit"], ',
+                            '(exit %d)%s" % (\n                        6, '),
+                           ("wrong-output-not-said", 'whole.startswith(r["out"])', "whole")):
+        got = unread(planted(ARBITER_PY, [(old, new)]))
+        plant(name, got != want, "under the plant: %s" % "; ".join(
+            str(g) for g, x in zip(got[0] + got[1], want[0] + want[1]) if g != x)[:300])
     if "c99" in backends:
         ok, told = no_memory(alter=lambda src: src.replace("    (void)q;\n    (void)n;\n    if (p == NULL) orl__no_memory();",
                                                            "    (void)n;\n    if (q == NULL) orl__fatal(\"out of memory\");"))
