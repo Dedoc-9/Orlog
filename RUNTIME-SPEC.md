@@ -30,7 +30,7 @@ output file, the receipt and refusals.
   environment variable read, no randomness. Exit status 0 for a completed or refused run. Otherwise, with a message
   on stderr: 2 when a file cannot be opened or written (both runtimes), and in Rust also for wrong usage or a seal
   argument that is not 64 hex digits; 3 in C for a misuse of the runtime by the generated code; 4 in both when the
-  floating-point state at entry is refused (below); 6 in C and in the generated Python program when the host gives no
+  floating-point state at entry is refused (below); 6 in C and in the generated Python program when the host refuses it
   memory, with the one line `orlog: out of memory` on stderr. None of these is a refusal of the
   contract, and none writes a receipt that claims one. (Amended 2026-10-25 to what both runtimes do: prosecutor F29.
   Amended 2026-12-01 for status 4: DH-4. Added 2026-12-24: the generated Python program gives status 2 when a file
@@ -39,11 +39,12 @@ output file, the receipt and refusals.
   has it from its first lines on. Before that CPython reads and compiles the program. Where it gets no memory for this
   and has enough left to say so, as is usual with a long program, it ends with 1 and the one line `MemoryError`, and the
   arbiter reads that as the host's stop too. Where less is left, as is usual with a short one, it writes out the error
-  object or crashes; and a C program that gets too little to start crashes. Both are still reported as dissenting. A
-  Rust program that gets no memory is ended by
+  object or crashes; and a C program that gets too little to start crashes. Both are still reported as dissenting, and
+  so is a program that the system kills instead of refusing it memory, as Linux mostly does when its memory or a
+  container's limit runs out: that program says nothing. A Rust program that gets no memory is ended by
   Rust's library with the status of an abort. The line which that library writes is not one that Rust promises, and we
-  do not read it, so there is no such status. Status 6 says that the host gave no memory, not why: a program that by a
-  fault of its own asks for more than any host has, one that lost a list's bound say, ends with it too, on every host.
+  do not read it, so there is no such status. Status 6 says that the host refused memory, not why: a program that by a
+  fault of its own asks for more than any host has, one that lost a list's bound say, ends with it too.
   Whatever such a program had written by then is compared with nothing.)
 - **The floating-point state at entry (DH-4, added 2026-12-01).** `orl_init` and `Rt::init` check, before anything
   else and before any file is opened, that the state is the one the arithmetic assumes: rounding to nearest, ties to

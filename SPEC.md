@@ -148,7 +148,7 @@ phrase  := "sum of" sum "and" sum | "product of" sum "and" sum | "quotient of" s
     `the sum of 1 and 2 as a float` adds 1 and 2.0.
   - `the length of X` is such a value itself, and so is what `scaled by 2 to the power k` gives, its power with its
     minus: a conversion behind one of them takes all of it. `the length of xs as a fixed` converts the length, and
-    `6.0 scaled by 2 to the power -1 as an integer` is 3. Only where the power ends in a phrase other than `the length
+    `6.0 scaled by 2 to the power -1 as an integer` is 3. Only where the power is a phrase other than `the length
     of X`, with a minus in front of it or without, does the conversion belong to the last value of that phrase: write
     the scaling in parentheses there.
 - **Read back.** A phrase or a conversion beside an operator takes what this grammar gives it, where a reader may expect
