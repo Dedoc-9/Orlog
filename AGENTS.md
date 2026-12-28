@@ -166,9 +166,11 @@ use it again: `tests/compat.py history` and `tests/corpus_seals.py` an older com
 | 1 | the text is refused when compiling; a file cannot be read; a ledger or a registry is broken; `ratify` writes nothing; the output was closed before all of it was printed |
 | 2 | something did not agree or was not verified: a dissent, a failed build, a broken event chain, a receipt that cannot be read, a backend or the chain verifier that the host stopped, a backend that refused its floating-point state. Or the command line is wrong |
 | 3 | the host stopped the reference or the comparison: its budget or its memory ran out, and there is no verdict |
+| 5 | the law refused in its run (a guard, a refuted claim, an overflow, its fuel), and every execution asked for agreed on it: `run` and `court` alike |
 
-With several files `run` exits with the greatest of them. A generated program that is started by itself has statuses of
-its own (`RUNTIME-SPEC.md` section 1). A fault of `orl.py` itself ends in Python's traceback, which has status 1 too.
+With several files `run` exits with 3 before 2 before 1 before 5. The words on the screen are the same as before status 5.
+A generated program that is started by itself has statuses of its own, 0 after a law's own refusal too
+(`RUNTIME-SPEC.md` section 1). A fault of `orl.py` itself ends in Python's traceback, which has status 1 too.
 
 ## 5. Environment
 

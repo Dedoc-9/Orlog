@@ -2900,7 +2900,7 @@ def run_words_rows(workdir, backends):
             with open(path, "wb") as fh:
                 fh.write(raw)
             code, said = orl_cli("run", path, "--backends", backends[0], "--workdir", workdir, orl=orl)
-            if want not in said or code != (name == "reserved"):
+            if want not in said or code != (1 if name == "reserved" else 5):
                 out.append("%s: %s %r" % (name, code, said))
         return out
     row(not missed(), "orl.py run: a refused text prints its reason, and a run refused at clause 2 names §1.1, line 2 and "
@@ -3820,7 +3820,7 @@ def reporting_rows(arb, workdir, backends):
     def r8_cli(court=None):
         code, out = orl_cli("court", os.path.join(ROOT, "tests", "fixtures", "r8", "omit.orl"), "--backends", every,
                             *wd, court=court)
-        return code == 0 and "REFUSED at evaluation 17 (INDEX-OUT-OF-RANGE), after 16 true: not held (R8)" in out
+        return code == 5 and "REFUSED at evaluation 17 (INDEX-OUT-OF-RANGE), after 16 true: not held (R8)" in out
     row(r8_cli(), "court R8 as orl.py reads it: omit.orl's claim reads REFUSED at evaluation 17 at panel's shipped "
         "default, which no row sets (the reporting pass's finding 1)")
     plant("r8-default-off", not r8_cli(planted(COURT_PY, [("ledger=(), r8=True, registry=None, r10=True):",
@@ -3929,11 +3929,11 @@ def reporting_rows(arb, workdir, backends):
     def status_ok(orl=None):
         code1, out1 = orl_cli("court", fixture("must_after_claim.orl"), "--backends", every, *wd, orl=orl)
         code2, out2 = orl_cli("court", fixture("hoisted_omit.orl"), "--backends", every, *wd, orl=orl)
-        return (code1 == 0 and out1.startswith("run REFUSED MUST-FAILED at §3\n") and code2 == 0
+        return (code1 == 5 and out1.startswith("run REFUSED MUST-FAILED at §3\n") and code2 == 5
                 and out2.startswith("run REFUSED INDEX-OUT-OF-RANGE at §2.1\n"))
     row(status_ok(), "orl.py court prints the run's status first: REFUSED MUST-FAILED at §3 after a claim held, and "
-        "REFUSED INDEX-OUT-OF-RANGE at §2.1, one clause before a claim that held 16 times (finding 6; whether such a "
-        "claim stays held, and what a law's own refusal exits with, are the owner's to rule)")
+        "REFUSED INDEX-OUT-OF-RANGE at §2.1, one clause before a claim that held 16 times, and exits 5 (finding 6; "
+        "whether such a claim stays held is the owner's to rule)")
     plant("court-prints-no-run-status", not status_ok(planted("orl.py", [('    print("run %s" % p["summary"]["run"])\n',
                                                                           "")])),
           "without its first line the reading of a refused run names no refusal, so the row fails")
@@ -3948,9 +3948,9 @@ def reporting_rows(arb, workdir, backends):
         code, out = unbuilt_court()
         row(code == 2 and "integrity INCOMPLETE (did not build: c99)" in out, "orl.py court exits 2, as 'run' does, "
             "when a backend did not build, and prints integrity INCOMPLETE (did not build: c99) (finding 6)", str(code))
-        exit_line = ('    return 2 if (w["dissenting"] or w.get("build_failed") or w.get("stopped") '
-                     'or w.get("fpenv_broken")) else 0\n')
-        code, _ = unbuilt_court(planted("orl.py", [(exit_line, "    return 0\n")]))
+        exit_line = ('    if w["dissenting"] or w.get("build_failed") or w.get("stopped") or w.get("fpenv_broken"):\n'
+                     '        return 2\n')
+        code, _ = unbuilt_court(planted("orl.py", [(exit_line, "")]))
         plant("court-exits-0-over-a-failed-build", code == 0, "with the exit before the repair, orl.py court exits 0 "
               "over an INCOMPLETE reading, so the row fails")
 
@@ -5800,8 +5800,8 @@ def arbiter_fault_rows(workdir, backends):
     row(ok, "orl.py run: a dissent, a failed build and a program the host stopped each exit 2, with a line that names "
         "which it is", "" if ok else told)
     for name, old, new in (
-            ("run-exits-0-over-a-dissent", '            worst = max(worst, 2)\n    return worst\n',
-             '            worst = max(worst, 0)\n    return worst\n'),
+            ("run-exits-0-over-a-dissent", '            worst = max(worst, 2)\n    return worst or',
+             '            worst = max(worst, 0)\n    return worst or'),
             ("run-prints-a-dissent-as-agreement", '",".join(w["agreeing"]), ",".join(w["dissenting"]),\n            '
              'w["dissent_kind"])', '",".join(w["agreeing"] + w["dissenting"]), "",\n            "NONE")')):
         ok, told = said_ok(planted("orl.py", [(old, new)]))
@@ -5882,6 +5882,50 @@ def arbiter_fault_rows(workdir, backends):
     ok, told = witnessed(module=planted(ARBITER_PY, [("    why = nothing_compared(w)\n", "    why = None\n")]))
     plant("a-witness-that-says-compared", not ok, "with the reason left out it certifies: " + told[told.index(
         "the receipt"):][:60])
+
+    # 14a. a law's own refusal: 5, and behind every 1, 2 and 3 when several files are run (NV-3)
+    refusals = {"guard": ("MUST-FAILED", prog("§1 It must hold that 1 = 2.")),
+                "claim": ("CLAIM-REFUTED", prog("§1 We claim that 1 = 2, by computation.")),
+                "sum": ("OVERFLOW", prog("§1 Say 9223372036854775807 plus 1.")),
+                "fuel": ("FUEL-EXHAUSTED", prog("§1 While true, at most 2 times, do the following.", "§1.1 Say 1.")),
+                "rule": ("RULE-CONFLICT", prog("§1 Define a as 1.", "§2 Define a as 2.", "§3 Say a."))}
+    at = {}
+    for name, src in [(k, v[1]) for k, v in refusals.items()] + [
+            ("whole", five), ("text", laws["fault-refused"]), ("long", prog(
+                "§1 For each i from 1 to 3000, do the following.", "§1.1 Let j be i."))]:
+        at[name] = os.path.join(workdir, "own-%s.orl" % name)
+        with open(at[name], "wb") as fh:
+            fh.write(src)
+    spoils = spoilt((say, "        if c == 5:\n            line = b'X' + line[1:]\n" + say))
+
+    def own_ok(orl=None):
+        got = {}
+        for name, (code, _) in refusals.items():
+            (r, ro), (c, co) = cli("run", at[name], orl=orl), cli("court", at[name], orl=orl)
+            got[name] = (r, c, "ref REFUSED %s 1  agree [python]" % code in ro or name == "rule" and code in ro,
+                         co.startswith("run REFUSED %s at §" % code))
+        mixed = [cli("run", *[at[n] for n in names.split(" ")], orl=orl, **kw)[0] for names, kw in (
+            ("guard whole", {}), ("whole guard", {}), ("guard text", {}), ("text guard", {}),
+            ("guard whole", dict(mutate=spoils)),
+            ("guard long", dict(ops_budget=1000)))]
+        return (all(v == (5, 5, True, True) for v in got.values()) and mixed == [5, 5, 1, 1, 2, 3]), "%s; mixed %s" % (
+            {k: v[:2] for k, v in got.items()}, mixed)
+    ok, told = own_ok()
+    row(ok, "orl.py run and court: a law's own refusal on which all agree exits 5, for a guard, a refuted claim, an "
+        "overflow, spent fuel and a conflict of rules; with several files a 1, a 2 or a 3 goes before it, and 5 before 0",
+        "" if ok else told)
+    for name, old, new in (
+            ("a-refused-law-exits-0", "    return worst or (LAW_REFUSED if refused else 0)\n", "    return worst\n"),
+            ("the-greatest-number-wins", "    return worst or (LAW_REFUSED if refused else 0)\n",
+             "    return max(worst, LAW_REFUSED if refused else 0)\n"),
+            ("court-exits-0-over-a-refused-law", '    return LAW_REFUSED if ref.status.startswith("REFUSED ") else 0\n',
+             "    return 0\n")):
+        ok, told = own_ok(planted("orl.py", [(old, new)]))
+        plant(name, not ok, "under the plant: " + told)
+    exe = Arbiter(workdir, backends=("python",)).arbitrate(refusals["guard"][1], "own-alone")[1]
+    row(exe["backends"]["python"]["exit"] == 0 and exe["reference"]["status"].startswith("REFUSED MUST-FAILED"),
+        "a generated program whose law refuses still exits 0 by itself (RUNTIME-SPEC section 1)", str(
+            exe["backends"]["python"]["exit"]))
 
     # 15. a program that got no memory: C and Python say so, and that is the host's stop, not a dissent
     none_left = ("        self.out.write(line)\n", "        raise MemoryError\n")

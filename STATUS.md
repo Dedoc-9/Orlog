@@ -202,7 +202,8 @@ and their evidence, gated on its exact tree (`Gated-Tree: 7a766f5e…` in 9de279
 
 ## Still open
 - **The reporting pass's two questions for the owner** (`research/reporting-pass/DISPOSITION.md`): what a law's own
-  refusal exits with, and whether a claim that held stays held in a run refused elsewhere. The second is settled for
+  refusal exits with, and whether a claim that held stays held in a run refused elsewhere. The first is settled: `run`
+  and `court` exit 5 (the owner's ruling NV-3, 2026-12-25; built 2026-12-28). The second is settled for
   RUN-1's PREFIX claims and a refusal at a tick (R6's ruling: held), and for every version-1 run by the claims ruling
   (E2: held only when the continuation could not evaluate the claim again). It stays open for every closed run.
 - **The speed verdict's proposals** (`research/speed/VERDICT.md`), for the RUN-1 sheet:

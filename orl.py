@@ -13,7 +13,8 @@
 
 Exit status, for a script that calls it (AGENTS.md section 4a has the table): 0 all agreed; 1 the text is refused, a
 file cannot be read, a ledger or a registry is broken, or nothing was written; 2 something did not agree or was not
-verified, or the command line is wrong; 3 the host stopped the reference or the comparison.
+verified, or the command line is wrong; 3 the host stopped the reference or the comparison; 5 the law refused in its
+run, and every execution agreed on it.
 """
 import argparse
 import errno
@@ -112,6 +113,9 @@ def say_notes(comp, door=True):
         print("    NOTE and %s more: orl.py check prints each" % ", ".join(more))
 
 
+LAW_REFUSED = 5         # a law refused in its run, and every execution agreed on it: 4 is a generated program's own
+
+
 def witness_path(a, name):
     return os.path.join(a.witness, name + ".witness.json")
 
@@ -139,7 +143,7 @@ def cmd_run(a):
     wd = a.workdir or os.path.join(ROOT, "build", "runs")
     os.makedirs(wd, exist_ok=True)
     arb = Arbiter(wd, backends=a.backends or BACKENDS)
-    worst = 0
+    worst, refused = 0, False
     for raw, name in zip(raws, names):
         comp, w, ref = arb.arbitrate(raw, name)
         if not comp.ok:
@@ -161,6 +165,7 @@ def cmd_run(a):
         line += ("  refused the floating-point state at entry [%s]" % ",".join(w["fpenv_broken"])
                  if w.get("fpenv_broken") else "")
         if ref.status.startswith("REFUSED "):       # the receipt names a clause by its number, its author by its label
+            refused = True
             c = comp.prog.clauses[int(ref.status.split(" ")[2]) - 1]
             line += "\n    refused at §%s, line %d: %s" % (c.label, c.line + comp.canon.lead, c.text if len(c.text) <= 200
                                                          else c.text[:200] + " ...")
@@ -178,7 +183,7 @@ def cmd_run(a):
         write_witness(a, name, w)
         if w["dissenting"] or w.get("build_failed") or w.get("stopped") or w.get("fpenv_broken"):
             worst = max(worst, 2)
-    return worst
+    return worst or (LAW_REFUSED if refused else 0)
 
 
 def cmd_court(a):
@@ -244,8 +249,10 @@ def cmd_court(a):
         with open(a.json, "wb") as fh:
             fh.write(json.dumps(court_artifact(comp, p, registry, ledger), indent=1, sort_keys=True).encode("ascii"))
     # as 'run' does: a dissent, a backend that did not build, a run the host stopped and a backend that refused the
-    # floating-point state at its entry exit 2. A law's own refusal exits 0 under both, which is the owner's to rule
-    return 2 if (w["dissenting"] or w.get("build_failed") or w.get("stopped") or w.get("fpenv_broken")) else 0
+    # floating-point state at its entry exit 2; then a law's own refusal, 5 (the owner's ruling NV-3)
+    if w["dissenting"] or w.get("build_failed") or w.get("stopped") or w.get("fpenv_broken"):
+        return 2
+    return LAW_REFUSED if ref.status.startswith("REFUSED ") else 0
 
 
 def cmd_stamp(a):
