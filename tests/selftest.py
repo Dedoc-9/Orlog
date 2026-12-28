@@ -6212,40 +6212,56 @@ def arbiter_fault_rows(workdir, backends):
                 if i >= folders:
                     with open(path, "wb") as fh:
                         fh.write(b"{}")
+            why = []
+            for path in older[:folders]:
+                try:
+                    os.remove(path)
+                except OSError as e:
+                    why.append("cannot remove the older witness %s: %s" % (path, e.strerror))
             code, out = cli("run", *[os.path.join(workdir, n + ".orl") for n in names], "--witness", there, orl=orl)
-            got.append((code, [os.path.exists(p) for p in older], [p in out for p in older], "agree [" in out))
-        return got == [(1, [False] * 2, [False] * 2, False), (1, [True, False], [True, False], False),
-                       (1, [True] * 2, [True] * 2, False)], str(got)
+            said = out.splitlines()
+            got.append((code, [os.path.exists(p) for p in older], said == why + ["nothing was run"] if folders else
+                        len(said) == 1 and said[0].startswith("cannot use ")))
+        return got == [(1, [False] * 2, True), (1, [True, False], True), (1, [True] * 2, True)], str(got)
     ok, told = two_older()
     row(ok, "orl.py run --witness: with two files both older witnesses are gone where the command fails; each one that cannot "
         "be removed is named, nothing is run, the command ends with 1, and the other is gone all the same", "" if ok else told)
     for name, old, new in (
-            ("the-first-older-witness-alone", "        if file_ids([old]) - given:", "        if name == names[0] and "
-             "file_ids([old]) - given:"),
+            ("the-first-older-witness-alone", "        if not file_ids([old]) & given:", "        if name == names[0] and "
+             "not file_ids([old]) & given:"),
             ("one-that-stays-keeps-the-others", "                kept = True\n", "                return 1\n"),
-            ("one-that-stays-and-a-run-all-the-same", "    if kept:\n", "    if False:\n")):
+            ("one-that-stays-and-a-run-all-the-same", "    if kept:\n", "    if False:\n"),
+            ("nothing-was-run-not-said", '        print("nothing was run")\n', ""),
+            ("why-one-stays-not-said", ': %s" % (old, e.strerror))\n                kept', ': %s" % (old, "no"))\n                kept')):
         ok, told = two_older(planted("orl.py", [(old, new)]))
         plant(name, not ok, "under the plant: " + told)
 
     def given_too(orl=None):
         """A file with a witness's name among the files to be read, spelled in another way: a shell's `laws/*` does that. The
-        second spelling is Windows' longer form of the path, and a link elsewhere. Last, a file of that name in another
-        folder, which is no reason to keep the older witness."""
+        second spelling is Windows' longer form of the path, the third a link, where this account may make one. Last, a file
+        of that name in another folder, which is no reason to keep the older witness."""
         there, away, got = os.path.join(workdir, "fault-given"), os.path.join(workdir, "fault-given-away"), []
         os.makedirs(there, exist_ok=True)
         os.makedirs(away, exist_ok=True)
         first, second = os.path.join(there, "x.orl"), os.path.join(there, "x.witness.json")
-        absent = os.path.join(there, "absent.orl")
-        longer = "\\\\?\\" + os.path.abspath(second) if os.name == "nt" else os.path.join(away, "link.orl")
-        if os.name != "nt" and not os.path.lexists(longer):
-            os.symlink(os.path.abspath(second), longer)
-        for said in (os.path.join(there, ".", "x.witness.json"), longer):
+        absent, full, link = os.path.join(there, "absent.orl"), os.path.abspath(second), os.path.join(away, "link.orl")
+        spelled = [os.path.join(there, ".", "x.witness.json")]
+        if os.name == "nt":                 # a network path has a longer form of its own
+            spelled.append("\\\\?\\UNC" + full[1:] if full.startswith("\\\\") else "\\\\?\\" + full)
+        try:
+            if not os.path.lexists(link):
+                os.symlink(full, link)
+            spelled.append(link)
+        except (OSError, NotImplementedError):
+            pass
+        for said in spelled:
             for path in (first, second):
                 with open(path, "wb") as fh:
                     fh.write(five)
-            code, _ = cli("run", first, said, absent, "--witness", there, orl=orl)
-            with open(second, "rb") if os.path.exists(second) else io.BytesIO(b"gone") as fh:
-                got.append((code, fh.read() == five))
+            for files in ((first, said, absent), (absent, first, said)):
+                code, _ = cli("run", *files, "--witness", there, orl=orl)
+                with open(second, "rb") if os.path.exists(second) else io.BytesIO(b"gone") as fh:
+                    got.append((code, fh.read() == five))
             for _ in range(2):      # the first run writes x's witness over that law, and the second is given the witness
                 code, out = cli("run", first, said, "--witness", there, orl=orl)
                 got.append((code, "cannot use" not in out and os.path.exists(second)))
@@ -6255,18 +6271,54 @@ def arbiter_fault_rows(workdir, backends):
                 fh.write(five)
         code, _ = cli("run", first, other, absent, "--witness", there, orl=orl)
         got.append((code, os.path.exists(second), os.path.exists(other)))
-        return got == [(1, True), (0, True), (1, True)] * 2 + [(1, False, True)], str(got)
-    ok, told = given_too()
+        want = [(1, True), (1, True), (0, True), (1, True)] * len(spelled) + [(1, False, True)]
+        return got == want, str(got), link in spelled
+    ok, told, linked = given_too()
     row(ok, "orl.py run --witness: a file that it is asked to read is not removed as an older witness, however its path is "
         "written; it is read, and where another file is not there it keeps its bytes; a file of the same name in another "
         "folder saves none", "" if ok else told)
-    for name, new in (("a-file-to-be-read-removed", "if file_ids([old]):"),
+    for name, new in (("a-file-to-be-read-removed", "if True:"),
                       ("a-file-to-be-read-known-by-its-path", "if os.path.exists(old) and os.path.abspath(old) not in map("
                        "os.path.abspath, a.files):"),
-                      ("a-file-to-be-read-known-by-its-last-name", "if file_ids([old]) - given and os.path.basename(old) "
-                       "not in map(os.path.basename, a.files):")):
-        ok, told = given_too(planted("orl.py", [("if file_ids([old]) - given:", new)]))
+                      ("a-file-to-be-read-known-by-its-last-name", "if not file_ids([old]) & given and os.path.basename("
+                       "old) not in map(os.path.basename, a.files):")):
+        ok, told, _ = given_too(planted("orl.py", [("if not file_ids([old]) & given:", new)]))
         plant(name, not ok, "under the plant: " + told)
+    for name, old, new, same in (("the-files-behind-a-missing-one-forgotten", "ValueError):\n            continue\n",
+                                  "ValueError):\n            break\n", False),
+                                 ("a-link-taken-for-a-file-of-its-own", "s = os.stat(p)", "s = os.lstat(p)", not linked)):
+        ok, told, _ = given_too(planted("orl.py", [(old, new)]))
+        plant(name, not ok, "under the plant: " + told, equivalent=same)    # no link could be made here
+
+    def one_file(orl=None):
+        """file_ids over a made-up os.stat: two disks that number a file alike, a disk that numbers all its files 0, and
+        two files that this account may not look at."""
+        m, real = orl or planted("orl.py", []), os.stat
+        made = {"a": (1, 7), "b": (2, 7), "c": (3, 0), "d": (3, 0), "e": None, "f": None}
+
+        class Stat:
+            def __init__(self, dev, ino):
+                self.st_dev, self.st_ino = dev, ino
+
+        def stat(p, *a, **kw):
+            if p not in made:
+                return real(p, *a, **kw)
+            if made[p] is None:
+                raise PermissionError(13, "Permission denied", p)
+            return Stat(*made[p])
+        os.stat = stat
+        try:
+            return "".join(x + y for x, y in ("aa", "ab", "cc", "cd", "ee", "ef") if m.file_ids([x]) & m.file_ids([y]))
+        finally:
+            os.stat = real
+    got = one_file()
+    row(got == "aaccee", "orl.py run --witness: files of one number on two disks are two files, and so are two on a disk that "
+        "numbers its files 0; one that this account may not look at is still known by its path", got)
+    for name, old, new in (("a-file-known-by-its-number-alone", "out.add((disk, ", "out.add((0, "),
+                           ("files-numbered-0-taken-for-one", "number or os.path.normcase(os.path.realpath(p))", "number"),
+                           ("one-that-may-not-be-looked-at-forgotten", "            disk = number = 0\n", "            continue\n")):
+        got = one_file(planted("orl.py", [(old, new)]))
+        plant(name, got != "aaccee", "under the plant one file: " + got)
     ok, told = witnessed(module=planted(ARBITER_PY, [("    why = nothing_compared(w)\n", "    why = None\n")]))
     plant("a-witness-that-says-compared", not ok, "with the reason left out it certifies: " + told[told.index(
         "the receipt"):][:60])

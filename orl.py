@@ -130,14 +130,18 @@ def witness_path(a, name):
 
 def file_ids(paths):
     """The files behind these paths as the system knows them, however a path is written: a link, another letter case and
-    Windows' longer forms lead to the same one. A path that leads to none is left out."""
+    Windows' longer forms lead to the same one. A path that leads to none is left out. Where a disk numbers its files 0
+    or this account may not look, the path itself has to do."""
     out = set()
     for p in paths:
         try:
             s = os.stat(p)
-        except (OSError, ValueError):
+            disk, number = s.st_dev, s.st_ino
+        except (FileNotFoundError, NotADirectoryError, ValueError):
             continue
-        out.add((s.st_dev, s.st_ino))
+        except OSError:
+            disk = number = 0
+        out.add((disk, number or os.path.normcase(os.path.realpath(p))))
     return out
 
 
@@ -155,9 +159,11 @@ def cmd_run(a):
     given, kept = file_ids(a.files), False
     for name in dict.fromkeys(names) if a.witness else ():  # an older run's must not stand for this one, however it ends
         old = witness_path(a, name)
-        if file_ids([old]) - given:         # one that is itself to be read stays, also where the command then fails
+        if not file_ids([old]) & given:     # one that is itself to be read stays, also where the command then fails
             try:
                 os.remove(old)
+            except (FileNotFoundError, NotADirectoryError):
+                pass                        # there is none
             except OSError as e:            # the others go all the same
                 print("cannot remove the older witness %s: %s" % (old, e.strerror))
                 kept = True
