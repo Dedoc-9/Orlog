@@ -92,15 +92,6 @@ def out_of_memory(backend, r):
             and UNREAD_LINE.fullmatch(said) is not None)
 
 
-def output_so_far(r, whole):
-    """What the note of a program without memory says of the output it had written, beside the reference's whole one. No
-    reading rests on it: such a program is stopped, and neither agrees nor dissents."""
-    if not r.get("out"):
-        return ""
-    return "; the output it had written is %sthe beginning of the reference's" % (
-        "" if whole.startswith(r["out"]) else "not ")
-
-
 VERDICT_KEYS = {"verdict", "valid", "passed", "healthy", "anomaly", "correct", "legal", "safe", "approved",
                 "score_is_good"}
 
@@ -556,8 +547,7 @@ class Arbiter:
                 r.update({"build": how, "source_sha256": sha(src.encode("utf-8")), "cmd": cmd,
                           "toolchain": toolchain(b)})
                 if out_of_memory(b, r):
-                    r["stopped"] = "the program got no memory from the host (exit %d)%s" % (
-                        r["exit"], output_so_far(r, bytes(ref.out)))
+                    r["stopped"] = "the program got no memory from the host (exit %d)" % r["exit"]
                 results[b] = r
             chain = self.verify_chains(comp, rundir, results, homes, run_id)
             ref_core = receipt_core(ref.receipt(), "reference")

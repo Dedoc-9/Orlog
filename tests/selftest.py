@@ -3045,9 +3045,16 @@ def conflict_words_rows(workdir):
              '... "%s" by §1 and ... "%s" by §2; ' % ("b" * 30, "b" * 31)),
             ("a blank at the end", '"fee"', '"fee "', '"fee" by §1 and "fee " by §2; '),
             ("an empty text", '""', '"fee"', '"" by §1 and "fee" by §2; '),
-            ("yes and no", "true", "false", "true by §1 and false by §2; ")):
+            ("yes and no", "true", "false", "true by §1 and false by §2; "),
+            ("sixty letters, whole", '"%s"' % ("b" * 60), '"c"', '"%s" by §1 and "c" by §2; ' % ("b" * 60))):
         laws[name] = (["§1 Define word as %s." % one, "§2 Define word as %s." % two, "§3 Say word."],
                       "'word' has two values here: " + want, "run")
+    for name, one, two, want in (
+            ("two floats", "1.5", "2.5", "1.5 by §2 and 2.5 by §3; "),
+            ("not a number, twice", "0.0 / 0.0", "the square root of -1.0",
+             "NaN by §2 and NaN by §3 (a NaN equals nothing, not itself either); ")):
+        laws[name] = (["§1 Decimals are floats.", "§2 Define r as %s." % one, "§3 Define r as %s." % two, "§4 Say r."],
+                      "'r' has two values here: " + want, "run")
     five = ("§1 Let a be 1.", "§2 Let b be 2.", "§3 Define c as 3.", "§4 Define d as a.",
             "§5 We claim that a is positive, by computation, given §1.")
     block = ("§1 For each i from 1 to 2, do the following.", "§1.1 Let j be i.", "§2 Let a be 1.", "§3 Let d be 2.")
@@ -3092,9 +3099,11 @@ def conflict_words_rows(workdir):
         "definition given as a premise that the condition does not depend on, and no other; the "
         "notes on a whole root and on a loop without a turn are printed; each clause by its label", "; ".join(bad)[:500])
     for name, kw, n in (
-            ("a-conflict-without-its-values", dict(orl=planted("orl.py", [("    if ref.conflict:\n", "    if False:\n")])), 13),
+            ("a-conflict-without-its-values", dict(orl=planted("orl.py", [("    if ref.conflict:\n", "    if False:\n")])), 16),
             ("a-conflict-of-texts-without-quotes", dict(orl=planted("orl.py", [
-                ("part if text else part", "part if False else part")])), 6),
+                ("part if text else part", "part if False else part")])), 7),
+            ("a-whole-value-said-to-go-on", dict(orl=planted("orl.py", [("len(v) > at + 60", "len(v) >= at + 60")])), 1),
+            ("two-nan-shown-without-a-word", dict(orl=planted("orl.py", [("not itself either)\" if a == b", "not itself either)\" if False")])), 1),
             ("a-long-value-cut-at-its-start", dict(orl=planted("orl.py", [
                 ("        at = 0 if differ < 60 else differ - 30\n", "        at = 0\n")])), 2),
             ("a-difference-one-letter-behind-the-cut", dict(orl=planted("orl.py", [
@@ -6191,53 +6200,72 @@ def arbiter_fault_rows(workdir, backends):
         plant(name, not ok, "under the plant: " + told[:230])
 
     def two_older(orl=None):
-        """Two older witnesses, and a command that fails before it runs: which are left. The first may be one that cannot be
-        removed: a folder of that name, on every system."""
+        """Two older witnesses, and a command that ends before it runs: which are left, which are named, and whether a law
+        was run all the same. One that cannot be removed is a folder of that name, on every system."""
         got = []
-        for first_is_a_folder in (False, True):
-            there = os.path.join(workdir, "fault-two-%d-%d" % (first_is_a_folder, orl is not None and id(orl)))
-            first, second = (os.path.join(there, n + ".witness.json") for n in ("fault-runs", "fault-absent"))
-            os.makedirs(first if first_is_a_folder else there, exist_ok=True)
-            for path in (second,) if first_is_a_folder else (first, second):
-                with open(path, "wb") as fh:
-                    fh.write(b"{}")
-            code, out = cli("run", *[os.path.join(workdir, n + ".orl") for n in ("fault-runs", "fault-absent")],
-                            "--witness", there, orl=orl)
-            got.append((code, os.path.exists(first), os.path.exists(second)))
-        return got == [(1, False, False), (1, True, False)], str(got)
+        for folders, names in ((0, ("fault-runs", "fault-absent")), (1, ("fault-runs", "fault-absent")),
+                               (2, ("fault-runs", "fault-last"))):
+            there = os.path.join(workdir, "fault-two-%d-%d" % (folders, orl is not None and id(orl)))
+            older = [os.path.join(there, n + ".witness.json") for n in names]
+            for i, path in enumerate(older):
+                os.makedirs(path if i < folders else there, exist_ok=True)
+                if i >= folders:
+                    with open(path, "wb") as fh:
+                        fh.write(b"{}")
+            code, out = cli("run", *[os.path.join(workdir, n + ".orl") for n in names], "--witness", there, orl=orl)
+            got.append((code, [os.path.exists(p) for p in older], [p in out for p in older], "agree [" in out))
+        return got == [(1, [False] * 2, [False] * 2, False), (1, [True, False], [True, False], False),
+                       (1, [True] * 2, [True] * 2, False)], str(got)
     ok, told = two_older()
-    row(ok, "orl.py run --witness: with two files both older witnesses are gone where the command fails; one that cannot be "
-        "removed ends it with 1, and the other is gone all the same", "" if ok else told)
+    row(ok, "orl.py run --witness: with two files both older witnesses are gone where the command fails; each one that cannot "
+        "be removed is named, nothing is run, the command ends with 1, and the other is gone all the same", "" if ok else told)
     for name, old, new in (
-            ("the-first-older-witness-alone", "            if os.path.exists(old) and ", "            if name == names[0] and "
-             "os.path.exists(old) and "),
-            ("one-that-stays-keeps-the-others", "            kept.append(e)\n", "            raise\n")):
+            ("the-first-older-witness-alone", "        if file_ids([old]) - given:", "        if name == names[0] and "
+             "file_ids([old]) - given:"),
+            ("one-that-stays-keeps-the-others", "                kept = True\n", "                return 1\n"),
+            ("one-that-stays-and-a-run-all-the-same", "    if kept:\n", "    if False:\n")):
         ok, told = two_older(planted("orl.py", [(old, new)]))
         plant(name, not ok, "under the plant: " + told)
 
     def given_too(orl=None):
-        """A file with a witness's name among the files to be read, spelled in another way: a shell's `laws/*` does that."""
-        there, got = os.path.join(workdir, "fault-given"), []
+        """A file with a witness's name among the files to be read, spelled in another way: a shell's `laws/*` does that. The
+        second spelling is Windows' longer form of the path, and a link elsewhere. Last, a file of that name in another
+        folder, which is no reason to keep the older witness."""
+        there, away, got = os.path.join(workdir, "fault-given"), os.path.join(workdir, "fault-given-away"), []
         os.makedirs(there, exist_ok=True)
+        os.makedirs(away, exist_ok=True)
         first, second = os.path.join(there, "x.orl"), os.path.join(there, "x.witness.json")
-        for path in (first, second):
+        absent = os.path.join(there, "absent.orl")
+        longer = "\\\\?\\" + os.path.abspath(second) if os.name == "nt" else os.path.join(away, "link.orl")
+        if os.name != "nt" and not os.path.lexists(longer):
+            os.symlink(os.path.abspath(second), longer)
+        for said in (os.path.join(there, ".", "x.witness.json"), longer):
+            for path in (first, second):
+                with open(path, "wb") as fh:
+                    fh.write(five)
+            code, _ = cli("run", first, said, absent, "--witness", there, orl=orl)
+            with open(second, "rb") if os.path.exists(second) else io.BytesIO(b"gone") as fh:
+                got.append((code, fh.read() == five))
+            for _ in range(2):      # the first run writes x's witness over that law, and the second is given the witness
+                code, out = cli("run", first, said, "--witness", there, orl=orl)
+                got.append((code, "cannot use" not in out and os.path.exists(second)))
+        other = os.path.join(away, "x.witness.json")
+        for path in (second, other):
             with open(path, "wb") as fh:
                 fh.write(five)
-        said = os.path.join(there, ".", "x.witness.json")
-        code, _ = cli("run", first, said, os.path.join(there, "absent.orl"), "--witness", there, orl=orl)
-        with open(second, "rb") if os.path.exists(second) else io.BytesIO(b"gone") as fh:
-            got.append((code, fh.read() == five))
-        for _ in range(2):          # the first run writes x's witness over that law, and the second is given the witness
-            code, out = cli("run", first, said, "--witness", there, orl=orl)
-            got.append((code, "cannot use" not in out and os.path.exists(second)))
-        return got == [(1, True), (0, True), (1, True)], str(got)
+        code, _ = cli("run", first, other, absent, "--witness", there, orl=orl)
+        got.append((code, os.path.exists(second), os.path.exists(other)))
+        return got == [(1, True), (0, True), (1, True)] * 2 + [(1, False, True)], str(got)
     ok, told = given_too()
     row(ok, "orl.py run --witness: a file that it is asked to read is not removed as an older witness, however its path is "
-        "written; it is read, and where another file is not there it keeps its bytes", "" if ok else told)
-    for name, new in (("a-file-to-be-read-removed", "if os.path.exists(old):    #"),
-                      ("a-file-to-be-read-known-by-its-spelling", "if os.path.exists(old) and old not in a.files:    #")):
-        ok, told = given_too(planted("orl.py", [(
-            "if os.path.exists(old) and os.path.normcase(os.path.realpath(old)) not in given:    #", new)]))
+        "written; it is read, and where another file is not there it keeps its bytes; a file of the same name in another "
+        "folder saves none", "" if ok else told)
+    for name, new in (("a-file-to-be-read-removed", "if file_ids([old]):"),
+                      ("a-file-to-be-read-known-by-its-path", "if os.path.exists(old) and os.path.abspath(old) not in map("
+                       "os.path.abspath, a.files):"),
+                      ("a-file-to-be-read-known-by-its-last-name", "if file_ids([old]) - given and os.path.basename(old) "
+                       "not in map(os.path.basename, a.files):")):
+        ok, told = given_too(planted("orl.py", [("if file_ids([old]) - given:", new)]))
         plant(name, not ok, "under the plant: " + told)
     ok, told = witnessed(module=planted(ARBITER_PY, [("    why = nothing_compared(w)\n", "    why = None\n")]))
     plant("a-witness-that-says-compared", not ok, "with the reason left out it certifies: " + told[told.index(
@@ -6367,10 +6395,29 @@ def arbiter_fault_rows(workdir, backends):
     got = from_the_start(lambda src: src.replace("\n_sys.excepthook = _no_memory\n", "\n"))
     plant("no-memory-heard-too-late", got == ["BACKEND-DISSENT"] * 2, "with it heard only once the files are open: %s" % got)
 
+    others = [spoilt((old, new)) for old, new in (
+        ("\nimport hashlib as _hashlib\n", "\nraise KeyError('planted')\n"), (none_left[0], "        raise KeyError('planted')\n"))]
+
+    def other_errors(alter=lambda src: src):
+        got = []
+        for m in others:
+            w = Arbiter(workdir, backends=("python",), mutate=lambda b, src, m=m: alter(m(b, src))).arbitrate(joins, "fault")[1]
+            got.append((w["dissent_kind"], w["mismatch_notes"][0].get("stderr", "")))
+        return got
+    want = [("BACKEND-DISSENT", "KeyError: 'planted'")] * 2
+    got = other_errors()
+    row(got == want, "arbiter: any other error of a Python program, before its files are open and after, is a dissent, and the "
+        "note names it", "" if got == want else str(got))
+    for name, old, new in (("any-fault-told-as-no-memory", "    if not issubclass(kind, MemoryError):\n", "    if False:\n"),
+                           ("other-errors-hidden", "        return _sys.__excepthook__(kind, e, tb)\n", "        return None\n")):
+        got = other_errors(lambda src: src.replace(old, new))
+        plant(name, all(g != x for g, x in zip(got, want)), "under the plant: %s" % got)
+
+    own = "import os, sys\nsys.__excepthook__(MemoryError, MemoryError(), None)\nsys.stderr.flush()\nos._exit(1)\n"
+
     def in_colour(arbiter_cls=Arbiter):
         """CPython's own line for an error without a place, as it writes it where it cannot read a program, while the
         host asks for colours."""
-        own = "import os, sys\nsys.__excepthook__(MemoryError, MemoryError(), None)\nsys.stderr.flush()\nos._exit(1)\n"
         kept = {k: os.environ.pop(k, None) for k in ("FORCE_COLOR", "NO_COLOR")}
         os.environ["FORCE_COLOR"] = "1"
         try:
@@ -6383,7 +6430,12 @@ def arbiter_fault_rows(workdir, backends):
     row(got[0] == "STOPPED-BY-HOST", "arbiter: CPython's line MemoryError is read as such where FORCE_COLOR asks for colours "
         "too", str(got))
     got = in_colour(planted(ARBITER_PY, [(', NO_COLOR="1")', ")")]).Arbiter)
-    plant("the-line-in-colour", got[0] == "BACKEND-DISSENT", "handed on, the variable colours it: %r" % (got,))
+    import subprocess                   # whether this CPython colours the line at all
+    asked = {k: v for k, v in os.environ.items() if k != "NO_COLOR"}
+    bare = subprocess.run([sys.executable, "-I", "-B", "-c", own], env=dict(asked, FORCE_COLOR="1"), capture_output=True,
+                          stdin=subprocess.DEVNULL).stderr
+    plant("the-line-in-colour", got[0] == "BACKEND-DISSENT", "handed on, the variable colours it: %r" % (got,),
+          equivalent=b"\x1b" not in bare)         # a CPython before 3.13 colours nothing
 
     def unread(module=ARB):
         """Stand-ins for CPython without the memory to read the program and for a program that says it has none, and for
@@ -6393,9 +6445,8 @@ def arbiter_fault_rows(workdir, backends):
         said = alone.replace("MemoryError", "orlog: out of memory").replace("_exit(1)", "_exit(6)")
         opened = "import sys\nopen(sys.argv[1], 'wb').close()\n"
         held = "import sys\nwith open(sys.argv[2], 'wb') as fh:\n    fh.write(b'orlog-receipt-0\\n')\n"
-        wrote = "import sys\nwith open(sys.argv[1], 'wb') as fh:\n    fh.write(%r)\n"
         ends = (alone, said, opened + alone, "raise MemoryError\n", held + alone, held + said,
-                "import os\nos._exit(6)\n", wrote % b"x" + said, wrote % b"y" + said)
+                "import os\nos._exit(6)\n")
         got = []
         for e in ends:
             w = module.Arbiter(workdir, backends=("python",), mutate=lambda b, src, e=e: e).arbitrate(joins, "fault")[1]
@@ -6404,15 +6455,13 @@ def arbiter_fault_rows(workdir, backends):
             ("python", "MemoryError\n"), ("c99", "MemoryError\n"), ("rust", "MemoryError\n"),
             ("python", "MemoryError\nand more\n"), ("python", "MemoryError: Parser stack overflowed\n"))]
         return got, by_itself
-    stop = "STOPPED-BY-HOST: the program got no memory from the host (exit %d)%s"
-    far = "; the output it had written is %sthe beginning of the reference's"
-    want = ([stop % (1, ""), stop % (6, "")] + ["BACKEND-DISSENT"] * 5 + [stop % (6, far % ""), stop % (6, far % "not ")],
-            [True] + [False] * 4)
+    stop = "STOPPED-BY-HOST: the program got no memory from the host (exit %d)"
+    want = ([stop % 1, stop % 6] + ["BACKEND-DISSENT"] * 5, [True] + [False] * 4)
     got = unread()
     row(got == want, "arbiter: a Python program that CPython had no memory to read (status 1, the line MemoryError alone and "
         "no file) is the host's stop; one that had opened its files, left a traceback or a receipt, or ended with status 6 "
-        "and no word is a dissent, and so is a C program with that line; the note names the status, and whether the output "
-        "written by then is the beginning of the reference's", "" if got == want else str(got))
+        "and no word is a dissent, and so is a C program with that line; the note names the status", "" if got == want
+        else str(got))
     for name, old, new in (("an-unread-program-read-as-a-dissent", '    return (backend == "python" and r.get("exit") == 1',
                             '    return (backend == "none" and r.get("exit") == 1'),
                            ("a-program-that-ran-read-as-unread", ' and r.get("exit") == 1 and r.get("out") is None\n',
@@ -6424,9 +6473,7 @@ def arbiter_fault_rows(workdir, backends):
                            ("an-unread-program-of-any-backend", '    return (backend == "python" and r.get("exit") == 1',
                             '    return (r.get("exit") == 1'),
                            ("words-behind-the-line-overlooked", "UNREAD_LINE.fullmatch(said)", "UNREAD_LINE.match(said)"),
-                           ("a-note-with-another-status", '(exit %d)%s" % (\n                        r["exit"], ',
-                            '(exit %d)%s" % (\n                        6, '),
-                           ("wrong-output-not-said", 'whole.startswith(r["out"])', "whole")):
+                           ("a-note-with-another-status", '(exit %d)" % r["exit"]\n', '(exit %d)" % 6\n')):
         got = unread(planted(ARBITER_PY, [(old, new)]))
         plant(name, got != want, "under the plant: %s" % "; ".join(
             str(g) for g, x in zip(got[0] + got[1], want[0] + want[1]) if g != x)[:300])

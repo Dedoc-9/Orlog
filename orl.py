@@ -88,8 +88,8 @@ def say_conflict(ref):
             part = v[at:at + 60]
             said += ["%s%s%s" % ("... " if at else "", '"%s"' % part if text else part, " ..." if len(v) > at + 60 else ""),
                      label]
-        print("    the rule '%s' has two values here: %s by §%s and %s by §%s; 'notwithstanding' would put one before the "
-              "other" % ((name,) + tuple(said)))
+        print("    the rule '%s' has two values here: %s by §%s and %s by §%s%s; 'notwithstanding' would put one before the "
+              "other" % ((name,) + tuple(said) + (" (a NaN equals nothing, not itself either)" if a == b else "",)))
 
 
 def say_notes(comp, door=True):
@@ -128,6 +128,19 @@ def witness_path(a, name):
     return os.path.join(a.witness, name + ".witness.json")
 
 
+def file_ids(paths):
+    """The files behind these paths as the system knows them, however a path is written: a link, another letter case and
+    Windows' longer forms lead to the same one. A path that leads to none is left out."""
+    out = set()
+    for p in paths:
+        try:
+            s = os.stat(p)
+        except (OSError, ValueError):
+            continue
+        out.add((s.st_dev, s.st_ino))
+    return out
+
+
 def write_witness(a, name, w):
     """One run's witness, if one was asked for: also of a text that was refused and of a run that the host stopped,
     where it says that nothing was compared."""
@@ -139,17 +152,18 @@ def write_witness(a, name, w):
 
 def cmd_run(a):
     names = [os.path.splitext(os.path.basename(f))[0] for f in a.files]
-    given = [os.path.normcase(os.path.realpath(f)) for f in a.files]
-    kept = []
+    given, kept = file_ids(a.files), False
     for name in dict.fromkeys(names) if a.witness else ():  # an older run's must not stand for this one, however it ends
         old = witness_path(a, name)
-        try:
-            if os.path.exists(old) and os.path.normcase(os.path.realpath(old)) not in given:    # never a file to be read
+        if file_ids([old]) - given:         # one that is itself to be read stays, also where the command then fails
+            try:
                 os.remove(old)
-        except OSError as e:                # the others go all the same
-            kept.append(e)
+            except OSError as e:            # the others go all the same
+                print("cannot remove the older witness %s: %s" % (old, e.strerror))
+                kept = True
     if kept:
-        raise kept[0]
+        print("nothing was run")
+        return 1
     if a.witness and len(set(os.path.normcase(n) for n in names)) != len(names):
         print("two of these files have one name, and a witness is named after its file: nothing was run")
         return 2
