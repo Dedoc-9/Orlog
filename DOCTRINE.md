@@ -243,7 +243,8 @@ are a fork from the lineage, for the owner to rule on.
 - **Narrowed** (court L15).
   - "Impossible by construction" is DECLARED; the twin and the arbiter hold it.
   - Losslessness is measured on one program: three spellings, one law-seal.
-  - The law includes identifier names (variables, rules, procedures), so renaming changes the law-seal.
+  - The law includes identifier names (variables, rules, procedures), so renaming changes the law-seal, but for the
+    name of a For's counter, which is not in the law (SPEC §9).
 - **Prior art** (N19, N20): ALGOL 60's reference, publication and hardware representations; Catala's
   language-dependent keywords; Dhall's semantic hashes; Unison's content-addressed definitions.
 - **Evidence.** MEASURED here: three spellings, three text-seals, one law-seal. A clean-room twin written from the
@@ -373,7 +374,10 @@ trustworthiness of Ørlǫg's ground is not auditable by reading code.
      else. `orl.py court` prints both graphs, the declared one first. The plankton parable's §6 is the case: two
      constants nothing names. A constant written inline in an If (`If c, set k to 8.`) is asked for too, where the claim
      can rest on it. No premise can name the If (PREMISE-TARGET), so to be declared it is written in a block, as a
-     clause of its own.
+     clause of its own. A variable's statements in clauses of their own are read apart from those inline in an If:
+     where all of the first are such definitions, their clauses are asked for, though an inline statement makes the
+     variable no constant. After `Let k be 1.` and `If true, increase k by 1.` the Let is still called a constant. That
+     withholds more than the definition above asks for, and grants nothing.
    - **What is still not.** A declared constant's value: a RESOLVED slice says only that what the condition can
      depend on is named, never that it is right. A dependence the lowering drops: the slice is of the lowered
      program, which the reference never runs, so a lowering defect the slicer reads faithfully is invisible to it

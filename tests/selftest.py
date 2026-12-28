@@ -148,6 +148,86 @@ def refusal_reads(mod, n):
     return Watched.reads
 
 
+def door_table(spec):
+    """SPEC section 12's typographic table as (its characters by code point, what it says of any other of category Cf,
+    of any other that is not ASCII), each a triple: in code, in a text literal, in a Note or a Title. A cell is read as
+    ("REFUSE", code), ("NOTE", code), ("READ", what the character is read as) or None where it is kept."""
+    def cell(text):
+        said = re.findall("`([^`]+)`", text)
+        if text.startswith("kept"):
+            return ("NOTE", said[0]) if said else None
+        if text == "a blank":
+            return "READ", " "
+        return ("REFUSE", said[0]) if said[0].isupper() else ("READ", said[0])
+    at, others = {}, {}
+    for line in spec.split("**The typographic table**")[1].split("\n|---|---|---|---|\n")[1].split("\n\n")[0].split("\n"):
+        name, *cells = [x.strip() for x in line.strip("|").split(" | ")]
+        cells = tuple(cell(x) for x in cells)
+        if name.startswith("every other"):
+            others["Cf" if "Cf" in name else "any"] = cells
+        for a, b in re.findall("U\\+([0-9A-F]+)(?:–U\\+([0-9A-F]+))?", name):
+            for cp in range(int(a, 16), int(b or a, 16) + 1):
+                if cp in at:
+                    raise AssertionError("U+%04X stands twice in the table" % cp)
+                at[cp] = cells
+    return at, others["Cf"], others["any"]
+
+
+def door_table_misses(spec, door, cps):
+    """The code points of which the door, in one of the three places, does not do what the table says."""
+    import unicodedata
+    at, formats, others = door_table(spec)
+    door._name = lambda ch: ""                      # a character's Unicode name goes into the event's words alone
+    plain, did, out = (None, None, None), [], []
+    c = door.Canon(b"")
+    c.ev = lambda cls, rule, line, col, raw, canon, reason: did.append((cls, rule))
+    for cp in cps:
+        if 0xD800 <= cp < 0xE000:
+            continue
+        ch, want = chr(cp), at.get(cp)
+        if want is None:
+            want = plain if cp < 0x80 or ch == "§" else formats if unicodedata.category(ch) == "Cf" else others
+        for kind, w in zip(("code", "lit", "free"), want):
+            did.clear()
+            res = []
+            door._scan_char(c, 1, 1, ch, kind, res)
+            res = "".join(res)
+            if w is None:
+                ok = res == ch and not did
+            elif w[0] == "READ":
+                ok = res == w[1] and [x[0] for x in did] == ["REPAIR"]
+            else:
+                ok = did == [w] and res == ("" if w[0] == "REFUSE" else ch)
+            if not ok:
+                out.append(cp)
+                break
+    return out
+
+
+def door_table_rows():
+    """SPEC section 12's table is the door's: no character is read, kept or refused otherwise than it says."""
+    spec = read("SPEC.md").decode("utf-8")
+    missed = door_table_misses(spec, planted("src/orlog/canon.py", []), range(0x110000))
+    row(not missed, "door: SPEC section 12's typographic table says what the door does with each of the 1,112,064 "
+        "characters there are, in code, in a text literal and in free text", "%d not, the first U+%04X" % (
+            len(missed), missed[0]) if missed else "")
+    near = list(range(0x3200)) + [0xFE0F, 0xFEFF, 0xFFA0, 0xE0001, 0xE0041]
+    for name, edits, want in (
+            ("a-blank-the-table-does-not-know", [("SPACES = {0x00A0, 0x1680, ", "SPACES = {0x00A0, 0x1680, 0x2800, ")],
+             [0x2800]),
+            ("a-prime-no-longer-an-apostrophe", [("0x201B, 0x2032}", "0x201B}")], [0x2032]),
+            ("a-control-character-let-through", [(" or cp == 0x7F or ", " or ")], [0x7F]),
+            ("a-dash-read-as-a-minus", [("REFUSE_DASH = {0x2013, ", "CODE_MAP[0x2013] = CODE_MAP[0x2212]\n"
+                                         "REFUSE_DASH = {")], [0x2013])):
+        got = door_table_misses(spec, planted("src/orlog/canon.py", edits), near)
+        plant(name, got == want, "under the plant the door and the table differ on %s" % ", ".join(
+            "U+%04X" % x for x in got))
+    short = spec.replace("U+202F U+205F U+3000, the other blanks", "U+205F U+3000, the other blanks")
+    got = door_table_misses(short, planted("src/orlog/canon.py", []), near)
+    plant("a-blank-left-out-of-the-table", short != spec and got == [0x202F], "with U+202F struck from the table the row "
+          "fails on it")
+
+
 def door_rows():
     cases = [
         ("clean", b"\xc2\xa71 Let n be 27.\n", [], None),
@@ -5938,6 +6018,7 @@ def main():
     os.makedirs(workdir, exist_ok=True)
     arb = Arbiter(workdir, backends=backends)
     door_rows()
+    door_table_rows()
     seal_rows()
     phrase_rows(arb)
     reading_note_rows()

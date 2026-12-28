@@ -108,7 +108,7 @@ Notes the vectors enforce:
 - `f_lt`, `f_eq` vectors are the native IEEE comparisons (`<`, `==`); NaN compares false.
 - Vectors give doubles by their bits; arguments may be signalling NaNs or NaNs with payloads.
 
-### 2a. logB and scaleB (added 2026-11-30, proposed; SPEC §16)
+### 2a. logB and scaleB (added 2026-11-30; SPEC §16)
 
 - **`orl_f_logb(x, c)` / `rt.f_logb(x, c)`.**
   - It refuses `NOT-FINITE` when the exponent field is all ones, then `NO-EXPONENT` for ±0.
@@ -190,6 +190,11 @@ ended. Now every heap text and list the C runtime makes has exactly one owner, a
   2²⁴ × 8 bytes, however long the run. DECLARED in general; measured on two programs (`evidence/e21-*.txt`).
 - **Rule.** Never let a store free before it copies, and never add a maker of heap texts or lists that does not push
   onto the temp stack. None of this is visible in an output or a receipt.
+- **Known fault (named 2026-12-28, not repaired).** A rule's body takes no mark of its own. So what a rule makes stays
+  on the C program's temp stack until the statement that uses the rule ends, once for every use, where the Rust and the
+  Python program let go of it when the rule returns. The bound above counts a temporary once, so it does not hold for a
+  statement that uses a text-making rule many times. No output and no receipt changes; the run may need more memory than
+  the host has.
 
 Rust and Python own their values by scope (`Vec<u8>`, `Vec<i64>`, Python objects), and the scope of what a statement
 makes is the statement. The Rust program has a block between the mark and the release that declares the statement's
