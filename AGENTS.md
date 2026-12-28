@@ -246,6 +246,12 @@ use it again: `tests/compat.py history` and `tests/corpus_seals.py` an older com
 - **A check that also writes is not a check.** A script that both edited the theorem ledger and checked it added its
   note a second time when it was run again. Keep checks read-only, and edits in a script of their own that refuses to
   apply twice.
+- **A decimal here is not a float.** A decimal literal is Fix, a fixed-point number (Q31.32), unless the text says
+  `Decimals are floats` (SPEC §5). Sums of Int and of Fix are exact, so another grouping of a sum never changes its
+  value; it can only change whether a partial sum leaves the type (OVERFLOW). In a text with floats the grouping is
+  part of the result: with a = 1.0, b = 10000000000000000.0, c = -10000000000000000.0 and d = 1.0, `a + b + c + d`
+  is 1.0 and `(a + b) + (c + d)` is 0.0. Read which kind of number a text uses before you apply a remark about
+  floating point to it, and never regroup a sum of floats to get under EXPRESSION-DEPTH.
 
 ## 8. Privacy
 
