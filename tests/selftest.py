@@ -204,6 +204,31 @@ def door_table_misses(spec, door, cps):
     return out
 
 
+def door_place_misses(spec, door):
+    """The table once more, through the whole door: each character that it names, below U+10000, between two letters of a
+    clause, of a text, of a Note and of a Title. The four that open or close a text are left to rows of their own."""
+    door._name, out = lambda ch: "", []
+    for cp, want in sorted(door_table(spec)[0].items()):
+        if cp > 0xFFFF or cp in (0x0A, 0x0D) or 0x201C <= cp <= 0x201F:
+            continue
+        for k, text in ((0, "§1 Say a%sb.\n"), (0, "§1 Say Note: a%sb.\n"), (1, "§1 Say \"a%sb\".\n"),
+                        (2, "Note: a%sb.\n§1 Say 1.\n"), (2, "Title: a%sb.\n§1 Say 1.\n")):
+            c, w = door.canonicalize((text % chr(cp)).encode("utf-8")), want[k]
+            got = [(e["cls"], e["rule"]) for e in c.events if e["rule"] != "LITERAL-NOT-NFC"]     # of its spelling
+            if w is None:
+                ok = (c.text, got) == (text % chr(cp), [])
+            elif w[0] == "READ":
+                ok = c.text == text % w[1] and [x[0] for x in got] == ["REPAIR"]
+            else:
+                ok = got == [w] and c.text == (None if w[0] == "REFUSE" else text % chr(cp))
+            if not ok:
+                out.append("U+%04X in %r" % (cp, text[:text.index("%")]))
+    one, two = (door.canonicalize(b"\xef\xbb\xbf" * n + "§1 Say 1.\n".encode("utf-8")) for n in (1, 2))
+    if one.text != "§1 Say 1.\n" or two.text is not None or two.events[-1]["rule"] != "INVISIBLE-CHAR":
+        out.append("the byte-order mark")
+    return out
+
+
 def door_table_rows():
     """SPEC section 12's table is the door's: no character is read, kept or refused otherwise than it says."""
     spec = read("SPEC.md").decode("utf-8")
@@ -211,6 +236,18 @@ def door_table_rows():
     row(not missed, "door: SPEC section 12's typographic table says what the door does with each of the 1,112,064 "
         "characters there are, in code, in a text literal and in free text", "%d not, the first U+%04X" % (
             len(missed), missed[0]) if missed else "")
+    bad = door_place_misses(spec, planted("src/orlog/canon.py", []))
+    row(not bad, "door: the characters that the table names are read so through the whole door too, in a clause, a text, a "
+        "Note and a Title, and a file's first byte-order mark is taken away, a second one refused", "%d not: %s" % (
+            len(bad), bad[:3]) if bad else "")
+    for name, old, new in (
+            ("a-title-read-as-code", '    for m in ("Note:", "Title:"):', '    for m in ("Note:",):'),
+            ("a-note-that-begins-anywhere", "        if stripped.startswith(m):\n            return len(line) - "
+             "len(stripped) + len(m)", "        if m in stripped:\n            return line.index(m) + len(m)"),
+            ("every-byte-order-mark-taken-away", '    if data.startswith(b"\\xef\\xbb\\xbf"):',
+             '    while data.startswith(b"\\xef\\xbb\\xbf"):')):
+        bad = door_place_misses(spec, planted("src/orlog/canon.py", [(old, new)]))
+        plant(name, bool(bad), "under the plant %d places differ, %s first" % (len(bad), bad[:1]))
     near = list(range(0x3200)) + [0xFE0F, 0xFEFF, 0xFFA0, 0xE0001, 0xE0041]
     for name, edits, want in (
             ("a-blank-the-table-does-not-know", [("SPACES = {0x00A0, 0x1680, ", "SPACES = {0x00A0, 0x1680, 0x2800, ")],
@@ -1104,6 +1141,9 @@ SLIPS = [
     (["§1 Let n be 5.", "§2 If n is less than 1,000,000.5, say n."], "SYNTAX",
      "; a comma never groups digits: 1,000,000.5 is written 1000000.5",
      ["§1 Let n be 5.", "§2 If n is less than 1000000.5, say n."]),
+    (["§1 Let n be 0.", "§2 For each i from 996 to 1,000, do the following.", "§2.1 Increase n by 1.", "§3 Say n."], "SYNTAX",
+     "; a comma never groups digits: 1,000 is written 1000",
+     ["§1 Let n be 0.", "§2 For each i from 996 to 1000, do the following.", "§2.1 Increase n by 1.", "§3 Say n."]),
     (["§1 Let n be 5.", "§2 If 1 <= n <= 10, say n."], "SYNTAX",
      "a comparison has two sides, and '<= 10' begins a third: (1 <= x and x <= 10)",
      ["§1 Let n be 5.", "§2 If (1 <= n and n <= 10), say n."]),
@@ -1225,21 +1265,35 @@ def slip_rows():
     finally:
         SYNTAX.COMPARES = kept
     plant("a-message-that-does-not-help", len(bad) == 2, "with the parser blind to a second comparison: %s" % bad)
-    for name, attr, blind in (("a-percent-sign-unexplained", "NO_SIGN", {}),
-                              ("a-grouped-number-unexplained", "grouped", lambda toks, at: "")):
+    for name, attr, blind, n in (("a-percent-sign-unexplained", "NO_SIGN", {}, 2),
+                                 ("a-grouped-number-unexplained", "grouped", lambda toks, at: "", 3)):
         kept = getattr(SYNTAX, attr)
         setattr(SYNTAX, attr, blind)
         try:
             bad = slips_missed(compile_bytes)
         finally:
             setattr(SYNTAX, attr, kept)
-        plant(name, len(bad) == 2, "without it: %s" % "; ".join(bad)[:200])
+        plant(name, len(bad) == n, "without it: %s" % "; ".join(bad)[:200])
     # and the number is said only where there is one: at the place where the grammar stopped, its groups of three whole
-    others = ("10,00", "1, 000", "1000,000", "the length of the list 1,000 and 2, 5", "5 5", "1.5,000")
-    told = {x: compile_bytes(prog("§1 Say %s." % x)).error for x in others}
-    wrong = ["%s: %s" % (x, e) for x, e in told.items() if e is None or "groups" in e.msg]
-    row(not wrong, "messages: digits that no comma groups in threes, and a list before the place refused, are not told of "
-        "a grouped number", "; ".join(wrong))
+    others = ("Say 10,00", "Say 1, 000", "Say 1000,000", "Say the length of the list 1,000 and 2, 5", "Say 5 5", "Say 1.5,000",
+              "Say 0,500", "Let xs be the list 100,200 300", "Let xs be the list 1,200 foo")
+
+    def told_wrongly():
+        told = {x: compile_bytes(prog("§1 %s." % x)).error for x in others}
+        return ["%s: %s" % (x, e) for x, e in told.items() if e is None or "groups" in e.msg]
+    wrong = told_wrongly()
+    row(not wrong, "messages: digits that no comma groups in threes, a decimal comma, and the items of a list before the "
+        "place refused are not told of a grouped number", "; ".join(wrong))
+    for name, old, new, n in (("a-group-before-the-place-refused", "for k in (at - 2, at - 1):",
+                               "for k in range(max(0, at - 3), min(at + 1, len(toks) - 2)):", 2),
+                              ("a-decimal-comma-read-as-a-group", ' or toks[k].text.startswith("0"):', ":", 1)):
+        kept = SYNTAX.grouped
+        SYNTAX.grouped = planted("src/orlog/syntax.py", [(old, new)]).grouped
+        try:
+            wrong = told_wrongly()
+        finally:
+            SYNTAX.grouped = kept
+        plant(name, len(wrong) == n, "; ".join(wrong)[:220])
 
 
 def tiny_rows():
@@ -2967,8 +3021,19 @@ def conflict_words_rows(workdir):
         "beaten": (["§1 Define word as \"a\".", "§2 Notwithstanding §1, define word as \"%s\"." % ("b" * 70),
                     "§3 Define other as 1.", "§4 Define word as \"c\", unless false.", "§5 Say word."],
                    "'word' has two values here: %s ... by §2 and c by §4; " % ("b" * 60)),
-        "same": (["§1 Define fee as 5.", "§2 Define fee as 4 plus 1.", "§3 Say fee."], None)}
-    premises = [("§1", "none"), ("§1 and §2", "§2"), ("§2, §3 and §4", "§2, §3"), ("§4 and §5", "none")]
+        "same": (["§1 Define fee as 5.", "§2 Define fee as 4 plus 1.", "§3 Say fee."], None),
+        "behind a block": (["§1 For each i from 1 to 2, do the following.", "§1.1 Let j be i.", "§2 Define fee as 5.",
+                            "§3 Define fee as 7.", "§4 Say fee."], "'fee' has two values here: 5 by §2 and 7 by §3; ")}
+    five = ("§1 Let a be 1.", "§2 Let b be 2.", "§3 Define c as 3.", "§4 Define d as a.",
+            "§5 We claim that a is positive, by computation, given §1.")
+    block = ("§1 For each i from 1 to 2, do the following.", "§1.1 Let j be i.", "§2 Let a be 1.", "§3 Let d be 2.")
+    premises = [(five, "§6", "§1", "none"), (five, "§6", "§1 and §2", "§2"), (five, "§6", "§2, §3 and §4", "§2, §3"),
+                (five, "§6", "§4 and §5", "none"), (block, "§4", "§2 and §3", "none"),
+                (block[:3] + ("§3 Let b be 2.", "§4 Define d as 1."), "§5", "§2, §3 and §4", "§3")]
+    noted = (["§1 For each i from 1 to 2, do the following.", "§1.1 Say i.", "§2 Say the square root of 2.",
+              "§3 For each j from 5 to 1, do the following.", "§3.1 Say j."],
+             ["    NOTE WHOLE-ROOT at §2: the root of a whole number read as a whole number, rounded down (",
+              "    NOTE NO-TURN at §3: from 5 to 1 read as no turn at all ("])
     told = "    named_not_reached %s: named as a premise, and the condition does not depend on it"
 
     def missed(orl=None, court=None):
@@ -2982,26 +3047,54 @@ def conflict_words_rows(workdir):
                 got = [x for x in said.splitlines() if x.startswith("    the rule ")]
                 if len(got) != (want is not None) or got and want not in got[0]:
                     out.append("%s %s: %s" % (cmd, name, got))
-        for given, idle in premises:
+        for before, at, given, idle in premises:
             with open(path, "wb") as fh:
-                fh.write(prog("§1 Let a be 1.", "§2 Let b be 2.", "§3 Define c as 3.", "§4 Define d as a.",
-                              "§5 We claim that a is positive, by computation, given §1.",
-                              "§6 We claim that a plus d is 2, by computation, given %s." % given))
+                fh.write(prog(*before, "%s We claim that a plus d is at least 2, by computation, given %s." % (at, given)))
             said = orl_cli("court", path, "--backends", "python", "--workdir", workdir, orl=orl, court=court)[1]
             got = [x for x in said.splitlines() if x.startswith("    named_not_reached")]
             if got != ([] if idle == "none" else [told % idle]):
                 out.append("given %s: %s" % (given, got))
+        with open(path, "wb") as fh:
+            fh.write(prog(*noted[0]))
+        for cmd in ("run", "court"):
+            said = orl_cli(cmd, path, "--backends", "python", "--workdir", workdir, orl=orl, court=court)[1]
+            got = [x for x in said.splitlines() if x.startswith("    NOTE ")]
+            if sorted(x[:len(y)] for x, y in zip(sorted(got), sorted(noted[1]))) != sorted(noted[1]) or len(got) != 2:
+                out.append("%s, two notes: %s" % (cmd, got))
         return out
     bad = missed()
     row(not bad, "orl.py run and court: a conflict names its rule, the first value and the one that differs, each with its "
-        "clause; the court names a definition given as a premise that the condition does not depend on, and no other",
-        "; ".join(bad)[:500])
+        "clause; the court names a definition given as a premise that the condition does not depend on, and no other; the "
+        "notes on a whole root and on a loop without a turn are printed; each clause by its label", "; ".join(bad)[:500])
     for name, kw, n in (
-            ("a-conflict-without-its-values", dict(orl=planted("orl.py", [("    if ref.conflict:\n", "    if False:\n")])), 6),
-            ("an-idle-premise-not-said", dict(court=planted(COURT_PY, [("            if idle:\n", "            if False:\n")])), 2),
-            ("every-definition-called-idle", dict(court=planted(COURT_PY, [(' if c not in sl["reaches"]]', "]")])), 4)):
+            ("a-conflict-without-its-values", dict(orl=planted("orl.py", [("    if ref.conflict:\n", "    if False:\n")])), 8),
+            ("an-idle-premise-not-said", dict(court=planted(COURT_PY, [("            if idle:\n", "            if False:\n")])), 3),
+            ("an-idle-premise-by-its-number", dict(court=planted(COURT_PY, [
+                ('", ".join("§" + clause_label[c] for c in idle)', '", ".join("§" + str(c) for c in idle)')])), 1),
+            ("every-definition-called-idle", dict(court=planted(COURT_PY, [(' if c not in sl["reaches"]]', "]")])), 6),
+            ("two-kinds-of-note-not-printed", dict(orl=planted("orl.py", [
+                ('             if n["note"] != "LITERAL-ROUNDED" and', '             if n["note"] == "READ-AS" and')])), 2),
+            ("two-kinds-of-note-said-to-be-stored", dict(orl=planted("orl.py", [
+                ('"read" if n["note"] in ("READ-AS", "WHOLE-ROOT", "NO-TURN") else', '"read" if n["note"] == "READ-AS" else')])),
+             2)):
         bad = missed(**kw)
         plant(name, len(bad) == n, "%d answers wrong: %s" % (len(bad), "; ".join(bad)[:200]))
+    front = sys.modules["orlog.front"]
+    for name, module, attr, old, new in (
+            ("a-conflict-by-the-clauses-number", ARB, "Interp", "[(x.label, fmt(y, x.stmt.expr.type))",
+             "[(str(x.id), fmt(y, x.stmt.expr.type))"),
+            ("a-whole-root-by-the-clauses-number", front, "Analysis", '{"note": "WHOLE-ROOT", "clause": c.label,',
+             '{"note": "WHOLE-ROOT", "clause": str(c.id),'),
+            ("no-turn-by-the-clauses-number", front, "Analysis", '{"note": "NO-TURN", "clause": c.label,',
+             '{"note": "NO-TURN", "clause": str(c.id),')):
+        kept = getattr(module, attr)
+        rel = "src/orlog/interp.py" if attr == "Interp" else "src/orlog/sema.py"
+        setattr(module, attr, getattr(planted(rel, [(old, new)]), attr))
+        try:
+            bad = missed()
+        finally:
+            setattr(module, attr, kept)
+        plant(name, len(bad) == 2, "%d answers wrong: %s" % (len(bad), "; ".join(bad)[:200]))
 
 
 def help_rows():
@@ -3512,20 +3605,62 @@ def source_codes(extra=""):
 SECTION17_AWAY = [
     ("by-after-given", "syntax", "                if given:\n                    raise OrlogError(\"SYNTAX\", self.line, "
      "\"a claim's", "                if False:\n                    raise OrlogError(\"SYNTAX\", self.line, \"a claim's"),
+    ("by-after-two-premises", "syntax", "                if given:\n                    raise OrlogError(\"SYNTAX\", "
+     "self.line, \"a claim's", "                if given and len(premises) < 2:\n                    raise "
+     "OrlogError(\"SYNTAX\", self.line, \"a claim's"),
+    ("a-certificate-after-given", "syntax", "                if given:\n                    raise OrlogError(\"SYNTAX\", "
+     "self.line, \"a claim's", "                if given and not self.at(\"by\", \"the\", \"certificate\"):\n"
+     "                    raise OrlogError(\"SYNTAX\", self.line, \"a claim's"),
     ("a-second-given", "syntax", "                given = True\n", ""),
+    ("a-second-given-behind-a-by", "syntax", "                if given:\n                    raise OrlogError(\"SYNTAX\", "
+     "self.line, \"a claim has one", "                if given and not named:\n                    raise "
+     "OrlogError(\"SYNTAX\", self.line, \"a claim has one"),
     ("a-holder-is-a-target", "sema", "                if holds(tgt, c):", "                if False:"),
-    ("holds-one-level-only", "sema", "    while c is not None:\n        if any(c is x for x in own):",
-     "    for c in [k for k in (c, c.parent) if k]:\n        if any(c is x for x in own):"),
-    ("holds-without-its-otherwise", "sema", "([above.stmt.els[1]] if above.stmt.els is not None else [])", "[]"),
-    ("holds-without-its-else-ifs", "sema", "own += [arm for _, _, arm in above.stmt.arms] + (", "own += ("),
-    ("an-if-with-an-otherwise-is-no-target", "sema", "        own += [arm", "        own += [c] if above.stmt.els else [arm"),
+    ("a-holder-under-a-theorem-is-a-target", "sema", "                if holds(tgt, c):",
+     "                if len(o) == 2 and holds(tgt, c):"),
+    ("holds-one-level-only", "sema", "    while c is not None:\n        if above is c or",
+     "    for c in [k for k in (c, c.parent) if k]:\n        if above is c or"),
+    ("holds-to-twenty-levels", "sema", "    while c is not None:\n        if above is c or",
+     "    n = 0\n    while c is not None and n < 21:\n        n += 1\n        if above is c or"),
+    ("holds-without-its-otherwise", "sema", "or above is c.head:",
+     "or above is c.head and any(c is arm for _, _, arm in above.stmt.arms):"),
+    ("holds-without-its-else-ifs", "sema", "or above is c.head:",
+     "or above is c.head and above.stmt.els is not None and above.stmt.els[1] is c:"),
+    ("an-if-with-an-otherwise-is-no-target", "sema", "or above is c.head:", "or getattr(above.stmt, \"els\", None):"),
     ("a-list-of-any-length", "sema", "            if len(e.items) > N.LIST_MAX:", "            if False:"),
+    ("a-list-of-truth-values-of-any-length", "sema", "            if len(e.items) > N.LIST_MAX:",
+     "            if len(e.items) > N.LIST_MAX and target != \"bool\":"),
     ("a-list-of-2^24-refused", "sema", "            if len(e.items) > N.LIST_MAX:",
      "            if len(e.items) >= N.LIST_MAX:"),
     ("the-number-before-the-items", "sema", "            ts = [self.expr(c, x) for x in e.items]",
      "            if len(e.items) > N.LIST_MAX:\n                self.err(\"LITERAL-RANGE\", c, \"\")\n"
      "            ts = [self.expr(c, x) for x in e.items]"),
+    ("the-number-before-the-common-type", "sema", "            ts = [self.expr(c, x) for x in e.items]",
+     "            ts = [self.expr(c, x) for x in e.items]\n            if len(e.items) > N.LIST_MAX:\n"
+     "                self.err(\"LITERAL-RANGE\", c, \"\")"),
     ("a-text-counted-in-letters", "sema", 'len(e.value.encode("utf-8")) > N.TEXT_MAX', "len(e.value) > N.TEXT_MAX"),
+]
+
+
+# beside the twin's cases, and not the twin's: texts that a reader of the change asked for, at a list bound of 5 items
+SECTION17_MORE = [
+    ("a second given behind a by", ("§1 Let k be 1.", "§2 Let j be 2.", "§3 We claim that true, by the owner, given §1, "
+                                    "given §2."), "SYNTAX"),
+    ("a second given that names the same", ("§1 Let k be 1.", "§2 We claim that true, by the owner, given §1, given §1."),
+     "SYNTAX"),
+    ("a by behind two premises", ("§1 Let k be 1.", "§2 Let j be 2.", "§3 We claim that true, given §1 and §2, by the "
+                                  "owner."), "SYNTAX"),
+    ("a certificate behind a given", ("§1 Let k be 1.", "§2 Say k.", "§3 We claim that true, given §1, by the certificate "
+                                      "of §2."), "SYNTAX"),
+    ("the parts in their order", ("§1 Let k be 1.", "§2 Let j be 2.", "§3 Say k.", "§4 We claim that true, by the "
+                                  "certificate of §3 under the theorem \"t\", given §1 and §2."), None),
+    ("a holder named with a theorem", ("§1 For each i from 1 to 2, do the following.", "§1.1 We claim that true, by the "
+                                       "certificate of §1 under the theorem \"t\"."), "CERTIFICATE-TARGET"),
+    ("a holder 23 levels up", tuple("§%s If true, do the following." % ".".join("1" * k) for k in range(1, 24)) + (
+        "§%s We claim that true, by the certificate of §1." % ".".join("1" * 24),), "CERTIFICATE-TARGET"),
+    ("five truth values", ("§1 Let xs be the list true, true, true, true, true.",), None),
+    ("six truth values", ("§1 Let xs be the list true, true, true, true, true, true.",), "LITERAL-RANGE"),
+    ("six texts", ("§1 Let xs be the list \"a\", \"b\", \"c\", \"d\", \"e\", \"f\".",), "TYPE"),
 ]
 
 
@@ -3554,6 +3689,19 @@ def section17_rows(compare_probes):
             N.LIST_MAX, N.TEXT_MAX = kept
         return out
 
+    def more():
+        out, kept = [], N.LIST_MAX
+        try:
+            N.LIST_MAX = 5
+            for name, clauses, want in SECTION17_MORE:
+                c = compile_bytes(prog(*clauses))
+                got = None if c.ok else c.error.code
+                if got != want:
+                    out.append("%s: %s, not %s" % (name, got, want))
+        finally:
+            N.LIST_MAX = kept
+        return out
+
     def worked():
         same, kept, diffs, total, error = compare_probes.compare(folder="probes4")
         return total, ([error] if error else []) + [d[0] for d in diffs]
@@ -3564,6 +3712,9 @@ def section17_rows(compare_probes):
     row(N.LIST_MAX == N.TEXT_MAX == 1 << 24 and len(cases) == 52 and not edge, "spec: the bound of a list and "
         "of a text literal is 2^24, and at a bound of 5 items or 6 bytes the twin's %d worked cases come out as the twin "
         "worked them (a literal of 2^24 items itself is too large to compile here)" % len(cases), "; ".join(edge[:4]))
+    others = more()
+    row(not others, "spec: %d more texts on SPEC §17, not the twin's: a second given behind a by, a holder 23 levels up or "
+        "named with a theorem, a list of truth values" % len(SECTION17_MORE), "; ".join(others[:4]))
     saved = FRONT.parse_program, FRONT.Analysis
     for name, module, old, new in SECTION17_AWAY:
         if module == "syntax":
@@ -3571,7 +3722,7 @@ def section17_rows(compare_probes):
         else:
             FRONT.Analysis = planted("src/orlog/sema.py", [(old, new)]).Analysis
         try:
-            bad = worked()[1] + at_the_edge()
+            bad = worked()[1] + at_the_edge() + more()
         finally:
             FRONT.parse_program, FRONT.Analysis = saved
         plant("section17-" + name, bool(bad), "under the plant %d cases differ, %s first" % (len(bad), bad[:1]))
@@ -5575,6 +5726,21 @@ def arbiter_fault_rows(workdir, backends):
     ok, told = second_run(once_only.Arbiter)
     plant("second-run-unguarded", not ok, "without the guard the dissent is lost: " + told[:60])
 
+    def unwritten(arbiter_cls):
+        """The arbiter has no memory left where it writes a dissent down that it has found."""
+        class Short(arbiter_cls):
+            def localize(self, *a):
+                raise MemoryError
+        w, n = tried(Short, wrong_in(3))
+        return (w is not None and w["dissent_kind"] == "BACKEND-DISSENT" and w["dissenting"] == ["python"]
+                and n["kind"] == "DIVERGENCE" and "the arbiter ran out of memory" in n["detail"]), str(n)[:200]
+    ok, told = unwritten(Arbiter)
+    row(ok, "arbiter: a dissent stands though the arbiter runs out of memory when it writes the place down", "" if ok else
+        told)
+    ok, told = unwritten(planted(ARBITER_PY, [("                    except MemoryError:     # here too",
+                                               "                    except ZeroDivisionError:   # here too")]).Arbiter)
+    plant("a-dissent-lost-in-its-note", not ok, "without the guard: " + told[:120])
+
     def no_room(b, src):
         raise MemoryError
     w, n = tried(Arbiter, no_room)
@@ -5939,15 +6105,18 @@ def arbiter_fault_rows(workdir, backends):
         """[(status, claim class, first words of what the witness certifies)], and whether an older one was left."""
         got = []
         cases = [("fault-refused", {}), ("fault-runs", dict(ops_budget=2)), ("fault-runs", dict(arbiter=Unbuilt)),
-                 ("fault-runs", {}), ("fault-last", dict(arbiter=Halting))]
+                 ("fault-runs", dict(mutate=no_room)), ("fault-runs", {}), ("fault-last", dict(arbiter=Halting)),
+                 ("fault-absent", {}), ("fault-runs", dict(and_too=os.path.join(wit, "fault-runs.orl")))]
         for name, kw in cases:
+            and_too = [kw["and_too"]] if "and_too" in kw else []
+            kw = {k: v for k, v in kw.items() if k != "and_too"}
             path = os.path.join(wit, name + ".witness.json")
             os.makedirs(wit, exist_ok=True)
             with open(path, "wb") as fh:
                 fh.write(b"{}")
             m = orl or planted("orl.py", [])
             m.witness_artifact = module.witness_artifact
-            code = cli("run", os.path.join(workdir, name + ".orl"), "--witness", wit, orl=m, **kw)[0]
+            code = cli("run", os.path.join(workdir, name + ".orl"), *and_too, "--witness", wit, orl=m, **kw)[0]
             if not os.path.exists(path):
                 got.append((code, "none", ""))
                 continue
@@ -5960,18 +6129,22 @@ def arbiter_fault_rows(workdir, backends):
             (1, nothing, "nothing was compared: the text was refused when compiling"),
             (3, nothing, "nothing was compared: the host stopped the reference before"),
             (2, nothing, "nothing was compared: no backend's run was there to"),
+            (3, nothing, "no comparison was finished: the host stopped the arbiter,"),
             (0, some, "the receipt and the output of each backend named"),
-            ("TRACEBACK RuntimeError", "none", "")], str(got)
+            ("TRACEBACK RuntimeError", "none", ""), (1, "none", ""), (2, "none", "")], str(got)
     ok, told = witnessed()
     row(ok, "orl.py run --witness: of a refused text, of a run whose reference the host stopped and of one whose backends "
         "did not build there is a witness, which says that nothing was compared and why; an older witness of that name "
-        "is gone even where the command itself fails", "" if ok else told)
+        "is gone even where the command itself fails, a file is not there or two have one name", "" if ok else told)
     for name, away in (("no-witness-of-a-refused-text", ("            write_witness(a, name, w)\n            worst = max("
                                                          "worst, 1)\n", "            worst = max(worst, 1)\n")),
                        ("no-witness-of-a-stopped-run", ("            write_witness(a, name, w)\n            worst = max("
                                                         "worst, 3)\n", "            worst = max(worst, 3)\n")),
-                       ("an-older-witness-left", ("        for name in names:                  # an older",
-                                                  "        for name in ():                     # an older"))):
+                       ("an-older-witness-left", ("    for name in set(names) if a.witness else ():",
+                                                  "    for name in ():")),
+                       ("an-older-witness-left-by-an-early-end", (
+                           "    for name in set(names) if a.witness else ():", "    for name in set(names) if a.witness "
+                           "and all(os.path.isfile(f) for f in a.files) else ():"))):
         ok, told = witnessed(planted("orl.py", [away]))
         plant(name, not ok, "under the plant: " + told[:230])
     ok, told = witnessed(module=planted(ARBITER_PY, [("    why = nothing_compared(w)\n", "    why = None\n")]))
@@ -5986,7 +6159,8 @@ def arbiter_fault_rows(workdir, backends):
                 "rule": ("RULE-CONFLICT", prog("§1 Define a as 1.", "§2 Define a as 2.", "§3 Say a."))}
     at = {}
     for name, src in [(k, v[1]) for k, v in refusals.items()] + [
-            ("whole", five), ("text", laws["fault-refused"]), ("long", prog(
+            ("whole", five), ("text", laws["fault-refused"]), ("late guard", five + "§6 It must hold that 1 = 2.\n".encode(
+                "utf-8")), ("long", prog(
                 "§1 For each i from 1 to 3000, do the following.", "§1.1 Let j be i."))]:
         at[name] = os.path.join(workdir, "own-%s.orl" % name)
         with open(at[name], "wb") as fh:
@@ -6002,17 +6176,29 @@ def arbiter_fault_rows(workdir, backends):
         mixed = [cli("run", *[at[n] for n in names.split(" ")], orl=orl, **kw)[0] for names, kw in (
             ("guard whole", {}), ("whole guard", {}), ("guard text", {}), ("text guard", {}),
             ("guard whole", dict(mutate=spoils)),
-            ("guard long", dict(ops_budget=1000)))]
-        return (all(v == (5, 5, True, True) for v in got.values()) and mixed == [5, 5, 1, 1, 2, 3]), "%s; mixed %s" % (
-            {k: v[:2] for k, v in got.items()}, mixed)
+            ("guard long", dict(ops_budget=1000)), ("long text", dict(ops_budget=1000)),
+            ("long whole", dict(ops_budget=1000, mutate=spoils)))]
+        courts = [cli("court", at[n], orl=orl, **kw)[0] for n, kw in (
+            ("long", dict(ops_budget=1000)), ("late guard", dict(mutate=spoils)))]
+        return (all(v == (5, 5, True, True) for v in got.values()) and mixed == [5, 5, 1, 1, 2, 3, 3, 3]
+                and courts == [3, 2]), "%s; mixed %s; court %s" % ({k: v[:2] for k, v in got.items()}, mixed, courts)
     ok, told = own_ok()
     row(ok, "orl.py run and court: a law's own refusal on which all agree exits 5, for a guard, a refuted claim, an "
-        "overflow, spent fuel and a conflict of rules; with several files a 1, a 2 or a 3 goes before it, and 5 before 0",
-        "" if ok else told)
+        "overflow, spent fuel and a conflict of rules; with several files a 1, a 2 or a 3 goes before it, and 5 before 0; "
+        "a 3 is not lowered by a later file, and in the court a dissent goes before the law's refusal", "" if ok else told)
     for name, old, new in (
             ("a-refused-law-exits-0", "    return worst or (LAW_REFUSED if refused else 0)\n", "    return worst\n"),
             ("the-greatest-number-wins", "    return worst or (LAW_REFUSED if refused else 0)\n",
              "    return max(worst, LAW_REFUSED if refused else 0)\n"),
+            ("a-refused-text-lowers-the-status", "            worst = max(worst, 1)\n", "            worst = 1\n"),
+            ("a-dissent-lowers-the-status", 'w.get("fpenv_broken"):\n            worst = max(worst, 2)\n',
+             'w.get("fpenv_broken"):\n            worst = 2\n'),
+            ("the-court-exits-2-over-a-stopped-reference", '        print(w["mismatch_notes"][0]["detail"])\n        return 3\n',
+             '        print(w["mismatch_notes"][0]["detail"])\n        return 2\n'),
+            ("the-courts-refusal-before-a-dissent", '    if w["dissenting"] or w.get("build_failed") or w.get("stopped") or '
+             'w.get("fpenv_broken"):\n        return 2\n    return LAW_REFUSED', '    if (w["dissenting"] or w.get('
+             '"build_failed") or w.get("stopped")\n            or w.get("fpenv_broken")) and not ref.status.startswith('
+             '"REFUSED "):\n        return 2\n    return LAW_REFUSED'),
             ("court-exits-0-over-a-refused-law", '    return LAW_REFUSED if ref.status.startswith("REFUSED ") else 0\n',
              "    return 0\n")):
         ok, told = own_ok(planted("orl.py", [(old, new)]))
@@ -6029,18 +6215,20 @@ def arbiter_fault_rows(workdir, backends):
     joins_at = os.path.join(workdir, "fault-joins.orl")
     with open(joins_at, "wb") as fh:
         fh.write(joins)
-    c_alloc = "    void *p = malloc(n ? n : 1);\n    if (p == NULL) orl__no_memory();\n"
+    c_alloc, c_more = "    void *p = malloc(n ? n : 1);\n", "    void *p = realloc(q, n ? n : 1);\n"
 
-    def c_spoilt(new):
+    def c_spoilt(new, old=c_alloc):
         def m(b, src):
             if b != "c99":
                 return src
-            if src.count(c_alloc) != 1:
-                raise AssertionError("the allocation's anchor occurs %d times" % src.count(c_alloc))
-            return src.replace(c_alloc, new)
+            if src.count(old) != 1:
+                raise AssertionError("the allocation's anchor occurs %d times" % src.count(old))
+            return src.replace(old, new)
         return m
-    spent = [("python", spoilt(none_left))] + [("c99", c_spoilt("    void *p = NULL;\n    (void)n;\n"
-                                                                "    orl__no_memory();\n"))] * ("c99" in backends)
+    spent = [("python", spoilt(none_left))]
+    if "c99" in backends:
+        spent += [("c99", c_spoilt("    void *p = NULL;\n    (void)n;\n")),
+                  ("c99", c_spoilt("    void *p = NULL;\n    (void)q;\n    (void)n;\n", c_more))]
 
     def no_memory(arbiter_cls=Arbiter, alter=lambda src: src):
         got = []
@@ -6052,15 +6240,45 @@ def arbiter_fault_rows(workdir, backends):
                         and "integrity INCOMPLETE (stopped by the host: %s)" % b in co, ro.split("dissent ")[1].split("\n")[0]))
         return all((r, c, said) == (2, 2, True) for _, r, c, said, _ in got), str(got)
     ok, told = no_memory()
-    row(ok, "arbiter: a %s program that got no memory ends with status 6 and one line, and is read as the host's stop, "
-        "neither agreeing nor dissenting; run and court exit 2" % " and a ".join(
-            {"python": "Python", "c99": "C"}[b] for b, _ in spent), "" if ok else told)
-    ok, told = no_memory(planted(ARBITER_PY, [("                if out_of_memory(r):\n", "                if False:\n")]).Arbiter)
+    row(ok, "arbiter: a %s that got no memory ends with status 6 and one line, and is read as the host's stop, neither "
+        "agreeing nor dissenting; run and court exit 2" % ("Python program" if len(spent) == 1 else "Python program, or a C "
+                                                           "program at a new block or at more of an old one,"),
+        "" if ok else told)
+    ok, told = no_memory(planted(ARBITER_PY, [("                if out_of_memory(b, r):\n", "                if False:\n")]).Arbiter)
     plant("no-memory-read-as-a-dissent", not ok, "with its status not read, the run says: " + told)
     ok, told = no_memory(alter=lambda src: src.replace("    if issubclass(kind, MemoryError):\n", "    if False:\n").replace(
         'fputs("orlog: out of memory\\n", stderr);\n    exit(6);', 'fputs("orlog: out of memory\\n", stderr);\n    exit(3);'))
     plant("no-memory-without-a-status", not ok, "with the status that a misuse has, or a traceback's: " + told)
+
+    def unread(arbiter_cls=Arbiter):
+        """Stand-ins for CPython without the memory to read the program and for a program that says it has none, and for
+        others that end alike and are neither."""
+        alone = "import os\nos.write(2, b'MemoryError\\n')\nos._exit(1)\n"
+        said = alone.replace("MemoryError", "orlog: out of memory").replace("_exit(1)", "_exit(6)")
+        opened = "import sys\nopen(sys.argv[1], 'wb').close()\n"
+        held = "import sys\nwith open(sys.argv[2], 'wb') as fh:\n    fh.write(b'orlog-receipt-0\\n')\n"
+        ends = (alone, said, opened + alone, "raise MemoryError\n", held + alone, held + said,
+                "import os\nos._exit(6)\n")
+        return [arbiter_cls(workdir, backends=("python",), mutate=lambda b, src, e=e: e).arbitrate(joins, "fault")[1][
+            "dissent_kind"] for e in ends]
+    want = ["STOPPED-BY-HOST"] * 2 + ["BACKEND-DISSENT"] * 5
+    row(unread() == want, "arbiter: a Python program that CPython had no memory to read (status 1, the line MemoryError and "
+        "no file) is the host's stop; one that had opened its files, left a traceback or a receipt, or ended with status 6 "
+        "and no word is a dissent", str(unread()))
+    for name, old, new in (("an-unread-program-read-as-a-dissent", '    return (backend == "python" and r.get("exit") == 1',
+                            '    return (backend == "none" and r.get("exit") == 1'),
+                           ("a-program-that-ran-read-as-unread", ' and r.get("exit") == 1 and r.get("out") is None\n',
+                            ' and r.get("exit") == 1\n'),
+                           ("no-memory-by-its-status-alone", "        return NOMEM_LINE.fullmatch(said) is not None\n",
+                            "        return True\n"),
+                           ("no-memory-though-a-receipt", '    if r.get("receipt") is not None:\n        return False\n'
+                            '    said =', "    said =")):
+        got = unread(planted(ARBITER_PY, [(old, new)]).Arbiter)
+        plant(name, got != want, "under the plant: %s" % got)
     if "c99" in backends:
+        ok, told = no_memory(alter=lambda src: src.replace("    (void)q;\n    (void)n;\n    if (p == NULL) orl__no_memory();",
+                                                           "    (void)n;\n    if (q == NULL) orl__fatal(\"out of memory\");"))
+        plant("no-more-memory-as-a-misuse", not ok, "with a misuse's status where a buffer grows: " + told)
         w = Arbiter(workdir, backends=("c99",), mutate=c_spoilt("    void *p = NULL;\n    orl__fatal(\"planted\");\n"
                                                                 "    (void)n;\n")).arbitrate(joins, "fault")[1]
         row(w["dissent_kind"] == "BACKEND-DISSENT" and w["backends"]["c99"]["exit"] == 3, "arbiter: a C program that ends "

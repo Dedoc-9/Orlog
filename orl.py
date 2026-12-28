@@ -131,15 +131,15 @@ def write_witness(a, name, w):
 
 def cmd_run(a):
     names = [os.path.splitext(os.path.basename(f))[0] for f in a.files]
+    for name in set(names) if a.witness else ():    # an older run's must not stand for this one, however this one ends
+        if os.path.exists(witness_path(a, name)):
+            os.remove(witness_path(a, name))
     if a.witness and len(set(os.path.normcase(n) for n in names)) != len(names):
         print("two of these files have one name, and a witness is named after its file: nothing was run")
         return 2
     raws = [read(f) for f in a.files]       # all of them first: a file that is not there is found before one runs
     if a.witness:
         os.makedirs(a.witness, exist_ok=True)
-        for name in names:                  # an older run's must not stand for this one, however this one ends
-            if os.path.exists(witness_path(a, name)):
-                os.remove(witness_path(a, name))
     wd = a.workdir or os.path.join(ROOT, "build", "runs")
     os.makedirs(wd, exist_ok=True)
     arb = Arbiter(wd, backends=a.backends or BACKENDS)

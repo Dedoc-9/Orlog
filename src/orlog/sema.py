@@ -29,11 +29,8 @@ def written(e):
 def holds(above, c):
     """The claim of the clause c stands in the clause above: below it in the label tree, at any depth, or in an
     Otherwise that above absorbed (SPEC §17 item 2). Then above's statement still runs when the claim is evaluated."""
-    own = [above]
-    if isinstance(above.stmt, IfS):
-        own += [arm for _, _, arm in above.stmt.arms] + ([above.stmt.els[1]] if above.stmt.els is not None else [])
     while c is not None:
-        if any(c is x for x in own):
+        if above is c or above is c.head:
             return True
         c = c.parent
     return False

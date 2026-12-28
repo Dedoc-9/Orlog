@@ -75,13 +75,20 @@ def fpenv_bits(r):
 
 NOMEM_EXIT = 6
 NOMEM_LINE = re.compile(r"orlog: out of memory\r?\n")
+UNREAD_LINE = re.compile(r"MemoryError\r?\n")       # CPython's own, where it has no memory to read and compile a program
 
 
-def out_of_memory(r):
+def out_of_memory(backend, r):
     """Whether a program said that the host gave it no memory: status 6, no receipt, and its line alone on stderr. What
-    it had written of its output says nothing."""
-    return (r.get("exit") == NOMEM_EXIT and r.get("receipt") is None
-            and NOMEM_LINE.fullmatch(r.get("stderr") or "") is not None)
+    it had written of its output says nothing. Or whether the interpreter said it of a Python program that it could not
+    read whole: status 1, that one line, and none of the files that the program opens first."""
+    if r.get("receipt") is not None:
+        return False
+    said = r.get("stderr") or ""
+    if r.get("exit") == NOMEM_EXIT:
+        return NOMEM_LINE.fullmatch(said) is not None
+    return (backend == "python" and r.get("exit") == 1 and r.get("out") is None
+            and UNREAD_LINE.fullmatch(said) is not None)
 
 
 VERDICT_KEYS = {"verdict", "valid", "passed", "healthy", "anomaly", "correct", "legal", "safe", "approved",
@@ -537,8 +544,8 @@ class Arbiter:
                 r = self.run(cmd, "%s-%s" % (RUN_TAG, b), trace=True, cwd=home, tmp=tmp, read_trace=False)
                 r.update({"build": how, "source_sha256": sha(src.encode("utf-8")), "cmd": cmd,
                           "toolchain": toolchain(b)})
-                if out_of_memory(r):
-                    r["stopped"] = "the program got no memory from the host (exit %d)" % NOMEM_EXIT
+                if out_of_memory(b, r):
+                    r["stopped"] = "the program got no memory from the host (exit %d)" % r["exit"]
                 results[b] = r
             chain = self.verify_chains(comp, rundir, results, homes, run_id)
             ref_core = receipt_core(ref.receipt(), "reference")
@@ -573,7 +580,12 @@ class Arbiter:
                     seen.broken_off()
                 finally:
                     seen.close()
-                notes += [self.localize(comp, b, ref, results[b], seen.at[b]) for b in dissent]
+                for b in dissent:
+                    try:
+                        notes.append(self.localize(comp, b, ref, results[b], seen.at[b]))
+                    except MemoryError:     # here too
+                        notes.append({"backend": b, "kind": "DIVERGENCE", "first_divergent_event": None, "detail":
+                                      "the place is not known: the arbiter ran out of memory when it wrote it down"})
         finally:
             shutil.rmtree(rundir, ignore_errors=True)
             shutil.rmtree(tmproot, ignore_errors=True)
@@ -707,21 +719,24 @@ class Arbiter:
 def nothing_compared(w):
     """Why no program was compared with the reference in this witness's data; None where at least one was."""
     if not w["compiled"]:
-        return "the text was refused when compiling (%s), so nothing was run" % w["refusal"]["code"]
+        return "nothing was compared: the text was refused when compiling (%s), so nothing was run" % w["refusal"]["code"]
     if w["agreeing"] or w["dissenting"]:
         return None
+    if w["stopped"][:1] == ["arbiter"]:
+        return "no comparison was finished: the host stopped the arbiter, and nothing of what it had begun is held"
     if "reference" not in w:
-        return "the host stopped the %s before anything was compared" % w["stopped"][0]
-    return "no backend's run was there to compare: each failed to build, was stopped by the host or refused its " \
-           "floating-point state"
+        return "nothing was compared: the host stopped the %s before that" % w["stopped"][0]
+    return "nothing was compared: no backend's run was there to compare: each failed to build, was stopped by the host " \
+           "or refused its floating-point state"
 
 
 def scope_for(w):
     why = nothing_compared(w)
     return {
-        "certifies": ["nothing was compared: " + why] if why else [
-            "the receipt and the output of each backend named under agreeing or dissenting were compared byte for byte "
-            "with the reference's, on this host, in this run"],
+        "certifies": [why] if why else [
+            "the receipt and the output of each backend named under agreeing are the reference's, byte for byte, but for "
+            "the receipt's line that names the backend, on this host, in this run; one named under dissenting differed "
+            "there, left one of the two out, or ended with another status than 0"],
         "does_not_certify": ["that the law means what its author intended", "that any claim is true",
                              "that the reference interpreter is correct (its authority is declared)",
                              "agreement on any other host, compiler, or version",

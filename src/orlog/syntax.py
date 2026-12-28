@@ -145,11 +145,15 @@ def lex(s, line):
 
 
 def grouped(toks, at):
-    """What to say where the grammar stopped at a number whose digits commas group, 1,000 or 1,000,000.5; else ''."""
+    """What to say where the grammar stopped inside a number whose digits commas group, 1,000 or 1,000,000.5: at its
+    first comma, or at the group behind it. Else '': two items of a list that was read are no such number, and 0,500 is
+    a decimal comma's."""
     def joined(a, b, c):
         return (a.kind == c.kind == "num" and b.text == "," and a.end == b.at and b.end == c.at
                 and "." not in a.text and len(c.text.split(".")[0]) == 3)
-    for k in range(max(0, at - 3), min(at + 1, len(toks) - 2)):
+    for k in (at - 2, at - 1):
+        if k < 0 or toks[k].text.startswith("0"):
+            continue
         end = k
         while end + 2 < len(toks) and joined(*toks[end:end + 3]):
             end += 2
@@ -187,13 +191,14 @@ def read_back(text, toks, spans):
 # ------------------------------------------------------------------ clauses
 class Clause:
     __slots__ = ("id", "label", "parts", "line", "text", "stmt", "children", "parent", "check", "absorbed",
-                 "cost_tracked")
+                 "cost_tracked", "head")
 
     def __init__(self, cid, label, line, text):
         self.id, self.label, self.line, self.text = cid, label, line, text
         self.parts = tuple(whole(p) for p in label.split("."))
         self.stmt, self.children, self.parent, self.check = None, [], None, None
         self.absorbed, self.cost_tracked = False, False
+        self.head = None           # an absorbed Otherwise's: the clause of the If or the Unless that it belongs to
 
 
 class Program:
@@ -323,7 +328,7 @@ def _attach_otherwise(prog, siblings):
             if last_if is None or last_if.stmt.els is not None:
                 raise OrlogError("ORPHAN-OTHERWISE", c.line,
                                  "an Otherwise clause must follow an If or Unless that has no otherwise yet")
-            arm_body = _body(c, st.then)
+            arm_body, c.head = _body(c, st.then), last_if
             if st.kind == "otherwise-if":
                 last_if.stmt.arms.append((st.cond, arm_body, c))
             else:
