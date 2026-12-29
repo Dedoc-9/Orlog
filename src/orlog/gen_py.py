@@ -66,7 +66,7 @@ class PyGen:
             vi = ins[2]
             src = self.var(vi)
             self.w(d, "%s = list(%s)" % (ins[1], src) if isinstance(vi.type, tuple) else "%s = %s" % (ins[1], src))
-        elif op == "write":
+        elif op in ("write", "lend"):
             self.w(d, "%s = %s" % (self.var(ins[1]), ins[2]))
         elif op == "tmark":
             self.mark = ins[1]

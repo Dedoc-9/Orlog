@@ -81,6 +81,7 @@ class Analysis:
         self.procs = {}
         self.rules = {}
         self.rule_types = {}
+        self.rule_takes = {}                # rule name -> the type of the value it takes, or None (SPEC §18.8)
         self.claims = []
         self.musts = []
         self.overrides = {}
@@ -132,6 +133,13 @@ class Analysis:
         self.scopes[-1][name] = vi
         return vi
 
+    def value(self, c, name, typ):
+        """A value handed over: a new name, read-only, seen in one body or one Define (SPEC §18.6). It is kept where
+        the top-level variables are: the clause that hands it over stores it, and that is another function's."""
+        vi = self.declare(c, name, typ, loop=True)
+        vi.top = True
+        return vi
+
     # -------------------------------------------------- statements
     def block(self, clauses):
         self.scopes.append({})
@@ -162,7 +170,7 @@ class Analysis:
                 self.want(c, s.index, "int")
             vi = self.lookup_var(c, s.name)
             if vi.loop:
-                self.err("LOOP-VARIABLE", c, "'%s' is a loop's own variable and cannot be set" % s.name)
+                self.err("LOOP-VARIABLE", c, "'%s' is given by its loop, call or use and cannot be set" % s.name)
             s.var = vi
             if s.index is not None:
                 if not is_list(vi.type):
@@ -175,7 +183,7 @@ class Analysis:
                 self.want(c, s.index, "int")
             vi = self.lookup_var(c, s.name)
             if vi.loop:
-                self.err("LOOP-VARIABLE", c, "'%s' is a loop's own variable and cannot be changed" % s.name)
+                self.err("LOOP-VARIABLE", c, "'%s' is given by its loop, call or use and cannot be changed" % s.name)
             s.var = vi
             t = vi.type
             if s.index is not None:
@@ -237,6 +245,8 @@ class Analysis:
             saved = self.scopes
             self.scopes = [dict(self.scopes[0])]
             self.proc_ctx = c
+            self.scopes.append({})
+            s.vars = [self.value(c, name, typ) for name, typ in s.values]
             saved_loops, self.loop_depth = self.loop_depth, 0     # a procedure is its own function in every backend
             self.block(c.children)          # checked before the name exists: a body cannot perform itself
             self.loop_depth = saved_loops
@@ -249,6 +259,7 @@ class Analysis:
                 self.err("PERFORM-BEFORE-DEFINITION", c,
                          "'%s' is performed before (or inside) its own definition; recursion is refused" % s.name)
             s.proc = callee
+            s.args = self.handed(c, s, callee.stmt.vars)
         elif isinstance(s, Must):
             self.want(c, s.cond, "bool")
             s.id = len(self.musts)
@@ -276,10 +287,12 @@ class Analysis:
                 tgt = self.ref_clause(c, r)
                 # DS-2 (a) (DH-6): a premise may also name a definition (a Let, Set, Change or rule definition), a
                 # declared leaf that grounds nothing by itself (court R10; SPEC §13)
-                if not isinstance(tgt.stmt, (Claim, Let, SetS, Change, Define)):
+                # and a call that hands over values defines their names (SPEC §18.6)
+                if not isinstance(tgt.stmt, (Claim, Let, SetS, Change, Define)) and not (
+                        isinstance(tgt.stmt, Perform) and tgt.stmt.args):
                     self.err("PREMISE-TARGET", c, "a premise names another claim's clause, or a definition (a Let, "
-                             "Set, Change or rule definition); one inside an If or behind a loop is named where it "
-                             "stands in a block, as a clause of its own")
+                             "Set, Change or rule definition, or a call with values); one inside an If or behind a "
+                             "loop is named where it stands in a block, as a clause of its own")
         elif isinstance(s, Define):
             s.over = []                     # written first, checked first (§13)
             for r in s.overrides:
@@ -293,6 +306,11 @@ class Analysis:
                 self.err("REDECLARED", c, "'%s' is a variable" % s.name)
             if s.name.lower() in self.prog.proc_names:      # §13: any procedure, as the To clause's check is any rule
                 self.err("REDECLARED", c, "'%s' is the name of a procedure" % s.name)
+            takes = s.value[1] if s.value is not None else None
+            if self.rule_takes.setdefault(s.name, takes) != takes:
+                self.err("TYPE", c, "every definition of '%s' takes a value of one type, or none does" % s.name)
+            self.scopes.append({})
+            s.var = self.value(c, *s.value) if s.value is not None else None
             t = self.expr(c, s.expr)
             if s.name in self.rule_types and self.rule_types[s.name] != t:
                 self.err("TYPE", c, "every definition of '%s' has one type: %s here, %s before" % (
@@ -302,6 +320,7 @@ class Analysis:
             self.rule_types[s.name] = t
             if s.proviso is not None:
                 self.want(c, s.proviso, "bool")
+            self.scopes.pop()
         elif isinstance(s, Append):
             got = self.expr(c, s.expr)      # 'Append E to X': E, then X, then whether E fits X (§13)
             vi = self.lookup_var(c, s.list)
@@ -339,6 +358,21 @@ class Analysis:
         if not is_list(vi.type):
             self.err("TYPE", c, "'%s' is not a list" % name)
         return vi
+
+    def handed(self, c, s, takes):
+        """The values of a call: their number, the names written before them, each value (SPEC §18.6, §18.7)."""
+        if len(s.args) != len(takes):
+            self.err("VALUE-COUNT", c, "'%s' takes %s, and %d stand%s here" % (
+                s.name, "no value" if not takes else "%d value%s" % (len(takes), "" if len(takes) == 1 else "s"),
+                len(s.args), "s" if len(s.args) == 1 else ""))
+        for said, vi in zip(s.said, takes):
+            alike = [v for v in takes if v.type == vi.type or {v.type, vi.type} <= set(NUMERIC)]
+            if said is None and len(alike) > 1:
+                self.err("VALUE-NAME", c, "'%s' takes %d %s, so each has its name before it: '%s: ' belongs here" % (
+                    s.name, len(alike), {"text": "texts", "bool": "truth values"}.get(vi.type, "numbers"), vi.name))
+            if said is not None and said != vi.name:
+                self.err("VALUE-NAME", c, "'%s' takes '%s' at this place, not '%s'" % (s.name, vi.name, said))
+        return [self.assignable(c, e, vi.type) for e, vi in zip(s.args, takes)]
 
     def ref_clause(self, c, label):
         tgt = self.prog.by_label.get(label)
@@ -445,6 +479,8 @@ class Analysis:
         if isinstance(e, Var):
             vi = self.visible(e.name)
             if vi is not None:
+                if e.arg is not None:
+                    self.err("UNDECLARED", c, "'%s' is a variable, and only a definition takes a value" % e.name)
                 e.var, e.rule = vi, None
                 return vi.type
             if e.name in self.rules:
@@ -454,6 +490,12 @@ class Analysis:
                 if last >= at or e.name not in self.rule_types:
                     self.err("RULE-BEFORE-DEFINITION", c, "'%s' is used before all its definitions" % e.name)
                 e.var, e.rule = None, e.name
+                takes = self.rule_takes[e.name]
+                if (takes is None) != (e.arg is None):
+                    self.err("VALUE-COUNT", c, "'%s' takes %s" % (
+                        e.name, "no value" if takes is None else "a value: 'the %s of ...'" % e.name))
+                if takes is not None:
+                    e.arg = self.assignable(c, e.arg, takes)
                 return self.rule_types[e.name]
             self.err("UNDECLARED", c, "'%s' is not declared here" % e.name)
         if isinstance(e, Bin):
@@ -473,6 +515,8 @@ class Analysis:
                     self.unify(c, e, (ta, tb))      # typed once: re-typing a promoted operand crashed (red team E1)
                 elif ta != tb or ta not in ("bool", "text"):
                     self.err("TYPE", c, "cannot compare %s with %s" % (tname(ta), tname(tb)))
+                elif ta == "bool" and e.doubt is not None:
+                    self.notes.append(e.doubt)
                 return "bool"
             if e.op in ("and", "or"):
                 ta, tb = self.expr(c, e.a), self.expr(c, e.b)      # both operands, then the operator (§13)
@@ -645,7 +689,9 @@ def law_expr(e):
     if isinstance(e, Seal):
         return "(seal)"
     if isinstance(e, Var):
-        return "(rule %s)" % _q(e.rule) if e.rule else "(var %d)" % e.var.id
+        if e.rule:
+            return "(rule %s%s)" % (_q(e.rule), "" if e.arg is None else " " + law_expr(e.arg))
+        return "(var %d)" % e.var.id
     if isinstance(e, Bin):
         return "(%s %s %s %s)" % (e.op, _t(e.type), law_expr(e.a), law_expr(e.b))
     if isinstance(e, Un):
@@ -680,6 +726,10 @@ def law_body(b):
     return law_stmt(b)
 
 
+def law_value(vi):
+    return "(value %d %s)" % (vi.id, _t(vi.type))
+
+
 def law_stmt(s):
     if isinstance(s, Let):
         return "(let %d %s %s)" % (s.var.id, _q(s.name), law_expr(s.expr))
@@ -703,9 +753,9 @@ def law_stmt(s):
             return "(for-in %d %d%s)" % (s.var.id, s.src.id, one)
         return "(for %d %s %s%s)" % (s.var.id, law_expr(s.lo), law_expr(s.hi), one)
     if isinstance(s, ProcDef):
-        return "(procedure %s)" % _q(s.name)
+        return "(procedure %s%s)" % (_q(s.name), "".join(" " + law_value(vi) for vi in s.vars))
     if isinstance(s, Perform):
-        return "(perform %d)" % s.proc.id
+        return "(perform %d%s)" % (s.proc.id, "".join(" " + law_expr(e) for e in s.args))
     if isinstance(s, Must):
         return "(must %d %s)" % (s.id, law_expr(s.cond))
     if isinstance(s, Claim):
@@ -721,7 +771,8 @@ def law_stmt(s):
         return "(claim %d %s %s (given %s))" % (s.id, law_expr(s.cond), orc, " ".join(s.premises))
     if isinstance(s, Define):
         prov = law_expr(s.proviso) if s.proviso is not None else "-"
-        return "(define %s %s %s (over %s))" % (_q(s.name), law_expr(s.expr), prov,
+        return "(define %s%s %s %s (over %s))" % (_q(s.name), "" if s.var is None else " " + law_value(s.var),
+                                                  law_expr(s.expr), prov,
                                                 " ".join(str(t.id) for t in s.over))
     if isinstance(s, Append):
         return "(append %d %s)" % (s.var.id, law_expr(s.expr))

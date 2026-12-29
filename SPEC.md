@@ -563,7 +563,7 @@ that has one is reported, and within a phase the order is the one given here.
 | 3. statements | clause by clause; within a clause: `LEX`, the statement being read into tokens whole before it is parsed; then the parse, which meets `SYNTAX` or `EXPRESSION-DEPTH` reading left to right, the tree's depth checked after it; then `PROCEDURE-NAME`; then `UNKNOWN-PROCEDURE` | `LEX` `SYNTAX` `EXPRESSION-DEPTH` `PROCEDURE-NAME` `UNKNOWN-PROCEDURE` |
 | 4. shape | depth-first pre-order (document order); within a clause, in the order listed | `ORPHAN-OTHERWISE` `EMPTY-BLOCK` `UNEXPECTED-CHILDREN` |
 | 5. Define placement | every clause, in document order | `DEFINE-PLACE` |
-| 6. static semantics | document walk order (below) | `TYPE` `UNDECLARED` `REDECLARED` `LOOP-VARIABLE` `LOOP-NESTING` `FUEL` `PROCEDURE-PLACE` `PERFORM-BEFORE-DEFINITION` `RULE-BEFORE-DEFINITION` `DECIMALS-PLACE` `LITERAL-RANGE` `UNKNOWN-CLAUSE` `CERTIFICATE-TARGET` `AGREEMENT-TARGET` `PREMISE-TARGET` `NOTWITHSTANDING-TARGET` |
+| 6. static semantics | document walk order (below) | `TYPE` `UNDECLARED` `REDECLARED` `LOOP-VARIABLE` `LOOP-NESTING` `FUEL` `PROCEDURE-PLACE` `PERFORM-BEFORE-DEFINITION` `RULE-BEFORE-DEFINITION` `DECIMALS-PLACE` `LITERAL-RANGE` `UNKNOWN-CLAUSE` `CERTIFICATE-TARGET` `AGREEMENT-TARGET` `PREMISE-TARGET` `NOTWITHSTANDING-TARGET` `VALUE-COUNT` `VALUE-NAME` |
 | 7. priority | the static transitive closure (item 51) | `PRIORITY-CYCLE` |
 | 8. the seal | the Sealed line against the law's seal words | `SEAL-MISMATCH` |
 | none | an invariant of the implementation failed: a defect, never a verdict on the text | `INTERNAL` |

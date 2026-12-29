@@ -290,6 +290,10 @@ class Lowered:
             self.each_place(src, item)
         elif isinstance(s, Perform):
             self.emit("tick")
+            for e, vi in zip(s.args, s.proc.stmt.vars):         # as a Let of each name before the body (SPEC §18.6)
+                self.emit("tick")
+                self.emit("write", vi, self.expr(cid, e))
+                self.emit("ev_assign", cid, vi)
             self.emit("perform", "proc_%d" % s.proc.id)
         elif isinstance(s, Must):
             self.emit("tick")
@@ -473,6 +477,10 @@ class Lowered:
             return t
         if isinstance(e, Var):
             if e.rule:
+                if e.arg is not None:
+                    v = self.expr(cid, e.arg)
+                    for d in self.an.rules[e.rule]:
+                        self.emit("lend", d.stmt.var, v)    # no store: v outlives the rule and what it gives (§18.8)
                 t = self.temp(e.type)
                 self.emit("rule", t, self.rule_fn[e.rule], cid)
                 return t

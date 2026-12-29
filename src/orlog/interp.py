@@ -294,6 +294,10 @@ class Interp:
                 self.body(c, s.body)
         elif isinstance(s, Perform):
             self.ops += 1
+            for e, vi in zip(s.args, s.proc.stmt.vars):
+                self.ops += 1
+                v = self.env[vi.id] = self.eval(cid, e)
+                self.ev(b"A", cid, struct.pack(">I", vi.id) + enc_value(v, vi.type))
             self.seq(s.proc.children)
         elif isinstance(s, Must):
             self.ops += 1
@@ -356,6 +360,10 @@ class Interp:
             return self.seal_text
         if isinstance(e, Var):
             if e.rule:
+                if e.arg is not None:           # worked out first, once; each Define has a name of its own for it
+                    v = self.eval(cid, e.arg)
+                    for d in self.an.rules[e.rule]:
+                        self.env[d.stmt.var.id] = v
                 return self.rule(cid, e.rule)
             v = self.env[e.var.id]
             return list(v) if isinstance(v, list) else v

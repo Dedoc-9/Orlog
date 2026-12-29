@@ -24,6 +24,7 @@ class OrlogError(Exception):
 class Node:
     fields = ()
     open = None             # an 'operator', a 'conversion' or 'followed by' at its top, and no parentheses around it
+    doubt = None            # of 'the R of p is q': the note READ-AS to make if q is a truth value too (§18.8)
 
     def __repr__(self):
         return "%s(%s)" % (type(self).__name__,
@@ -45,7 +46,7 @@ def node(name, fields):
 Num = node("Num", ["text"])
 Str = node("Str", ["value"])
 BoolLit = node("BoolLit", ["value"])
-Var = node("Var", ["name"])
+Var = node("Var", ["name", "arg"])              # arg: the value a rule is used with, or None (§18.8)
 Bin = node("Bin", ["op", "a", "b"])            # + - * / quot rem max min == != < > <= >= and or cat
 Un = node("Un", ["op", "a"])                   # neg abs sqrt not trunc even odd zero positive negative
 Conv = node("Conv", ["mode", "target", "a"])   # mode as|rounded, target int|fix|float
@@ -68,11 +69,11 @@ RawIf = node("RawIf", ["kind", "cond", "then", "els"])  # kind: if|unless|otherw
 While = node("While", ["cond", "fuel"])
 For = node("For", ["name", "lo", "hi", "body"])          # body: BLOCK or one inline statement (§18.1)
 ForIn = node("ForIn", ["name", "list", "body"])          # over the items of a list (§18.2)
-ProcDef = node("ProcDef", ["name"])
-Perform = node("Perform", ["name"])
+ProcDef = node("ProcDef", ["name", "values"])   # values: [(name, type)] (§18.6)
+Perform = node("Perform", ["name", "args", "said"])     # said: the name written before each value, or None (§18.7)
 Must = node("Must", ["cond"])
 Claim = node("Claim", ["cond", "oracle", "premises"])
-Define = node("Define", ["name", "expr", "proviso", "overrides"])
+Define = node("Define", ["name", "expr", "proviso", "overrides", "value"])     # value: (name, type) or None (§18.8)
 Append = node("Append", ["expr", "list"])
 RemoveLast = node("RemoveLast", ["list"])
 Decimals = node("Decimals", ["mode"])
@@ -215,6 +216,7 @@ class Program:
         self.line_checks = 0
         self.proc_names = set()    # every top-level To clause's name, collected by the lexer before parsing
         self.notes = []            # compile notes the parser makes; the analysis adds its own
+        self.takes = {}            # rule -> the type of its value, or None: known when a later clause uses it (§18.8)
 
 
 def _numbering_next(prev, cur):
@@ -315,6 +317,8 @@ def parse_program(text):
         tail = [t.text if t.kind == "op" else t.low for t in toks[-4:]]
         if len(toks) > 5 and toks[0].kind == "word" and toks[0].low == "to" and tail == [",", "do", "the", "following"]:
             words = toks[1:-4]
+            cut = next((k for k, t in enumerate(words) if k and t.kind == "word" and t.low == "with"), None)
+            words = words[:cut]                             # a procedure's name ends before its values (§18.6)
             if all(t.kind == "word" for t in words):
                 procs.add(" ".join(t.low for t in words))
     prog.proc_names = procs
@@ -383,6 +387,8 @@ def _check_children(c):
 
 # ------------------------------------------------------------------ statements and expressions
 COMPARES = ("@<", "@<=", "@>", "@>=", "@=", "@!=", "is", "equals")
+# the kinds a value's name may have before it, and their types (§18.6); 'truth value' is two words
+KINDS = {"text": "text", "integer": "int", "fixed": "fix", "float": "float"}
 PHRASE_HEADS = {            # what may follow 'the' and is no name, each with its phrase as it is written
     "sum": "the sum of a and b", "product": "the product of a and b", "quotient": "the quotient of a by b",
     "remainder": "the remainder of a by b", "larger": "the larger of a and b", "smaller": "the smaller of a and b",
@@ -407,6 +413,8 @@ class StmtParser:
         self.taken = []                        # operands a reader may take otherwise: (first token, after the last)
         self.listed = None                     # the last list literal read, as such a pair
         self.side = None                       # the last side of an 'and' or an 'or' read, as such a pair
+        self.bare = False                      # inside the N of 'item N of X', where a name takes no 'of' (§18.8)
+        self.lent = None                       # the last use of a rule that takes a truth value, as such a pair
 
     def nest(self):
         self.depth += 1
@@ -503,10 +511,13 @@ class StmtParser:
         if self.unknown:
             raise OrlogError("UNKNOWN-PROCEDURE", self.line, "no procedure is defined as 'To %s'" % self.unknown[0])
         if self.taken:
-            written, read = read_back(self.c.text, self.t, self.taken)
-            self.prog.notes.append({"note": "READ-AS", "clause": self.c.label, "literal": written, "stored": read,
-                                    "rule": "what was taken together; parentheses of your own change it"})
+            self.prog.notes.append(self.read_as(self.taken))
         return st
+
+    def read_as(self, taken):
+        written, read = read_back(self.c.text, self.t, taken)
+        return {"note": "READ-AS", "clause": self.c.label, "literal": written, "stored": read,
+                "rule": "what was taken together; parentheses of your own change it"}
 
     def stmt_head(self, top=False):
         tok = self.peek()
@@ -541,8 +552,7 @@ class StmtParser:
             return self.mk(RemoveLast(self.ident()))
         if w == "perform":
             self.i += 1
-            name = self.phrase_rest()
-            return self.mk(Perform(name))
+            return self.call()
         if w == "it":
             self.eat("it", "must", "hold", "that")
             return self.mk(Must(self.expr()))
@@ -559,7 +569,7 @@ class StmtParser:
             return self.define()
         if not top:
             if tok.kind == "word" and w not in RESERVED:      # the name alone calls the procedure (§3, §13)
-                return self.mk(Perform(self.phrase_rest()))
+                return self.call()
             hint = ""
             if w in ("if", "unless", "for", "while"):
                 hint = ": what holds it takes a block, ', do the following'"
@@ -639,7 +649,7 @@ class StmtParser:
         if w == "to":          # at any depth: sema refuses a nested one PROCEDURE-PLACE (red team E16)
             self.i += 1
             words = []
-            while not self.op(","):
+            while not self.op(",") and not (words and self.at("with")):
                 tok = self.peek()
                 if tok is None or tok.kind != "word":
                     raise OrlogError("SYNTAX", self.line, "a procedure's name is words, then ', do the following'")
@@ -649,11 +659,12 @@ class StmtParser:
                 raise OrlogError("SYNTAX", self.line, "a procedure's name is words, then ', do the following'")
             if words[0] in RESERVED:
                 self.bad_name = " ".join(words)
+            values = self.listing(self.value_name)
             self.eat("@,")
             self.eat("do", "the", "following")
-            return self.mk(ProcDef(" ".join(words)))
+            return self.mk(ProcDef(" ".join(words), values))
         if tok.kind == "word" and w not in RESERVED:          # the name alone calls the procedure (§3, §13)
-            return self.mk(Perform(self.phrase_rest()))
+            return self.call()
         raise OrlogError("SYNTAX", self.line, "no statement begins with '%s'" % tok.text)
 
     def loop_body(self):
@@ -679,16 +690,83 @@ class StmtParser:
                 return self.mk(Choose(out, self.expr()))
             value = self.expr()
 
+    def listing(self, one):
+        """'with A, B and C' of a To line and of a call, one() reading each; nothing where no 'with' stands."""
+        out = []
+        if self.at("with"):
+            self.i += 1
+            out.append(one())
+            while self.op(",") and not self.at("@,", "do", "the", "following"):
+                self.i += 1
+                out.append(one())
+            if self.at("and"):
+                self.i += 1
+                out.append(one())
+        return out
+
+    def value_name(self):
+        """A value's name and its type: a kind may stand before it; where none does, it is a whole number (§18.6)."""
+        def named(k):                           # a name stands at the k-th token from here, 'the' before it or not
+            k += self.peek(k) is not None and self.peek(k).low == "the"
+            tok = self.peek(k)
+            return tok is not None and tok.kind == "word" and tok.low not in RESERVED
+        start = self.i
+        self.i += self.at("the")
+        tok = self.peek()
+        if self.at("truth", "value") and named(2):
+            self.i += 2
+            return self.ident(), "bool"
+        after = self.peek(1)
+        if tok is not None and tok.kind == "word" and tok.low in KINDS and named(1) and not (
+                tok.low == "text" and after.low in RESERVED):   # 'text' is not reserved: before 'the' it is a name
+            self.i += 1
+            return self.ident(), KINDS[tok.low]
+        if self.at("text", "the") and named(2):
+            raise OrlogError("SYNTAX", self.line, "'text' cannot stand before 'the' here: 'the' stands before the "
+                             "kind, 'the text %s'" % self.peek(2).text)
+        self.i = start
+        return self.ident(), "int"
+
+    def call(self):
+        """A call of a procedure: its name, and the values it hands over, each with its name before it or not."""
+        name, said = self.phrase_rest(), []
+
+        def value():
+            k = 1 if self.at("the") else 0
+            tok = self.peek(k)
+            named = tok is not None and tok.kind == "word" and self.peek(k + 1) is not None \
+                and self.peek(k + 1).kind == "op" and self.peek(k + 1).text == ":"
+            said.append(self.ident() if named else None)
+            self.i += named
+            return self.cat_expr()
+        return self.mk(Perform(name, self.listing(value), said))
+
+    def use(self, start):
+        """A name in an expression: a variable, a rule, or a rule with the one value behind its 'of' (§18.8)."""
+        v = Var(self.ident(), None)
+        if self.at("of") and not self.bare:
+            self.i += 1
+            operand = self.i
+            v.arg = self.unary()                # one value, and the doubts of a phrase that takes one: see one()
+            if v.arg.open == "conversion":
+                self.taken.append((operand, self.i))
+            takes = self.prog.takes.get(v.name)
+            if self.arithmetic_follows() or takes == "text" and self.at("followed", "by"):
+                self.taken.append((start, self.i))
+            if takes == "bool":                 # before 'and', 'or' and a comparison: denied(), cmp_expr()
+                self.lent = (start, self.i)
+        return self.mk(v)
+
     def phrase_rest(self):
-        """A call's name: its words, to the end of the statement or a ';'. A name that begins with a reserved word
-        names no procedure and is SYNTAX; a name no To clause defines is recorded and refused UNKNOWN-PROCEDURE once
-        the whole clause has parsed (§13)."""
+        """A call's name: its words, to the end of the statement, a ';' or a 'with' behind its first word. A name that
+        begins with a reserved word names no procedure and is SYNTAX; a name no To clause defines is recorded and
+        refused UNKNOWN-PROCEDURE once the whole clause has parsed (§13)."""
         first = self.peek()
         if first is None or first.kind != "word" or first.low in RESERVED:
             raise OrlogError("SYNTAX", self.line, "a call names a procedure: words that do not begin with a reserved "
                              "word")
         words = []
-        while self.peek() is not None and self.peek().kind == "word":
+        while self.peek() is not None and self.peek().kind == "word" and not (words and self.at("with")):
             words.append(self.peek().low)
             self.i += 1
             if " ".join(words) in self.procs and (self.peek() is None or self.op(";")):
@@ -706,8 +784,10 @@ class StmtParser:
         return self.ident(), None
 
     def item_number(self):
-        """The N of 'item N of X': one value."""
+        """The N of 'item N of X': one value, the 'of' behind which is the item's."""
+        saved, self.bare = self.bare, True
         n = self.unary()
+        self.bare = saved
         if self.arithmetic_follows():
             raise OrlogError("SYNTAX", self.line, "an item is written 'item N of xs', and an N that is worked out "
                              "stands in parentheses: item (k + 1) of xs")
@@ -794,8 +874,11 @@ class StmtParser:
                 overrides.append(self.ref())
             self.eat("@,")
         self.eat("define")
-        name = self.ident()
-        self.eat("as")
+        name, value = self.ident(), None
+        if self.at("of"):
+            self.i += 1
+            value = self.value_name()
+        self.eat("as", hint=": a rule takes one value" if value and (self.at("and") or self.op(",")) else "")
         e = self.expr()
         proviso = None
         if self.op(","):
@@ -808,7 +891,8 @@ class StmtParser:
                 proviso = self.mk(Un("not", self.expr()))
             else:
                 raise OrlogError("SYNTAX", self.line, "a definition continues with ', provided that' or ', unless'")
-        return self.mk(Define(name, e, proviso, overrides))
+        self.prog.takes[name] = value and value[1]
+        return self.mk(Define(name, e, proviso, overrides, value))
 
     # -- expressions, lowest precedence first
     def expr(self):
@@ -841,6 +925,8 @@ class StmtParser:
             self.taken.append((start, self.i))
             if self.listed is not None and self.listed[1] == start - 1:     # 'the list 1 and (' reads on where
                 self.taken.append(self.listed)                              # 'the list 1 and it' ends (§11 item 34)
+        if self.lent is not None and self.lent[1] == self.i and (self.at("and") or self.at("or")):
+            self.taken.append(self.lent)
         return e
 
     def not_expr(self):
@@ -863,6 +949,14 @@ class StmtParser:
         if a.open == "followed by" and (self.at("is") or self.at("equals") or any(
                 self.op(o) for o in ("<=", ">=", "!=", "<", ">", "="))):
             self.taken.append((start, self.i))
+        lent = self.lent if self.lent is not None and self.lent[1] == self.i else None
+        e = self.compared(a)
+        if lent is not None and isinstance(e, Bin) and e.op in ("==", "!=") and e is not a:
+            e.doubt = self.read_as([lent])
+        return e
+
+    def compared(self, a):
+        """a, or the comparison that begins with it."""
         for sym, opn in (("<=", "<="), (">=", ">="), ("!=", "!="), ("<", "<"), (">", ">"), ("=", "==")):
             if self.op(sym):
                 self.i += 1
@@ -1070,7 +1164,9 @@ class StmtParser:
             return self.mk(Str(tok.text[1:-1].replace('""', '"')))
         if self.op("("):
             self.i += 1
+            saved, self.bare = self.bare, False
             e = self.expr()
+            self.bare = saved
             self.eat("@)")
             e.open = None
             return e
@@ -1105,8 +1201,7 @@ class StmtParser:
             if two in PHRASE_HEADS:
                 return self.phrase()
             if self._the_is_filler():
-                self.i += 1
-                return self.mk(Var(self.ident()))
+                return self.use(self.i)
             raise OrlogError("SYNTAX", self.line, "cannot read 'the %s'" % (two or ""))
         if w in RESERVED:
             if w in PHRASE_HEADS:
@@ -1114,8 +1209,7 @@ class StmtParser:
             if w == "if" and before in ("be", "to"):
                 hint = ": the value stands before its condition, 'A if C, otherwise B'"
             raise OrlogError("SYNTAX", self.line, "'%s' cannot begin an expression%s" % (tok.text, hint))
-        self.i += 1
-        return self.mk(Var(tok.text))
+        return self.use(self.i)
 
     def phrase(self):
         start = self.i

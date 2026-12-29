@@ -124,7 +124,7 @@ class RsGen:
                 self.w(d, "%s = %s.clone();" % (ins[1], self.var(vi)))
             else:
                 self.w(d, "%s = %s;" % (ins[1], self.var(vi)))
-        elif op == "write":
+        elif op in ("write", "lend"):
             vi = ins[1]
             if isinstance(vi.type, tuple) or vi.type == "text":
                 self.w(d, "%s = %s.clone();" % (self.var(vi), ins[2]))
