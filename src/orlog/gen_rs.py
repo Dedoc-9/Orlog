@@ -248,6 +248,12 @@ class RsGen:
             e = vi.type[1]
             self.w(d, "%s = %s;" % (t, self.from_slot(e, "rt.l_get(&%s, %s, %s)" % (self.var(vi), k,
                                                                                     self.clause(c)))))
+        elif op == "at":
+            t, items, k = ins[1:]
+            self.w(d, "%s = %s;" % (t, self.from_slot(self.types[items][1], "%s[(%s - 1) as usize]" % (items, k))))
+        elif op == "places":
+            t, fn, n, args, c = ins[1:]
+            self.w(d, "%s = rt.%s(%s, %d, %s);" % (t, fn, ", ".join(args), n, self.clause(c)))
         elif op == "list_set":
             vi, k, v, c = ins[1:]
             e = vi.type[1]

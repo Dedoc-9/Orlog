@@ -12,8 +12,8 @@ from fractions import Fraction
 
 from . import numeric_ref as N
 from .syntax import (OrlogError, Num, Str, BoolLit, Var, Bin, Un, Conv, Item, Length, ListOf, ListLit, Seal, Cat,
-                     Let, SetS, Change, Say, IfS, While, For, ProcDef, Perform, Must, Claim, Define, Append,
-                     RemoveLast, Decimals, BLOCK, whole)
+                     SumItems, Choose, Places, Let, SetS, Change, Say, IfS, While, For, ForIn, ProcDef, Perform, Must,
+                     Claim, Define, Append, RemoveLast, Decimals, BLOCK, whole)
 
 NUMERIC = ("int", "fix", "float")
 
@@ -37,6 +37,7 @@ def holds(above, c):
 
 
 LOOP_NESTING_MAX = 16
+DIGITS_MAX = 9          # behind the point, in 'E to N decimals' (SPEC §18.5)
 ELEMS = ("int", "fix", "float", "bool")
 # a text literal, or what a person reads as one number and the grammar as several: 1,000.50, 2026-12-24, 24-12-2026
 READ_APART = re.compile(r'"[^"]*"|(?<![\w.])([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?|[0-9]{4}-[0-9]{2}-[0-9]{2}'
@@ -161,7 +162,7 @@ class Analysis:
                 self.want(c, s.index, "int")
             vi = self.lookup_var(c, s.name)
             if vi.loop:
-                self.err("LOOP-VARIABLE", c, "a For's counter cannot be set")
+                self.err("LOOP-VARIABLE", c, "'%s' is a loop's own variable and cannot be set" % s.name)
             s.var = vi
             if s.index is not None:
                 if not is_list(vi.type):
@@ -174,7 +175,7 @@ class Analysis:
                 self.want(c, s.index, "int")
             vi = self.lookup_var(c, s.name)
             if vi.loop:
-                self.err("LOOP-VARIABLE", c, "a For's counter cannot be changed")
+                self.err("LOOP-VARIABLE", c, "'%s' is a loop's own variable and cannot be changed" % s.name)
             s.var = vi
             t = vi.type
             if s.index is not None:
@@ -211,7 +212,15 @@ class Analysis:
                                    "under it runs"})
             self.scopes.append({})
             s.var = self.declare(c, s.name, "int", loop=True)
-            self.block(c.children)
+            self.body(c, s.body)
+            self.loop_depth -= 1
+            self.scopes.pop()
+        elif isinstance(s, ForIn):
+            self.enter_loop(c)              # its place, the list, the item's name, then what it does (SPEC §18.2)
+            s.src = self.a_list(c, s.list)
+            self.scopes.append({})
+            s.var = self.declare(c, s.name, s.src.type[1], loop=True)
+            self.body(c, s.body)
             self.loop_depth -= 1
             self.scopes.pop()
         elif isinstance(s, ProcDef):
@@ -269,8 +278,8 @@ class Analysis:
                 # declared leaf that grounds nothing by itself (court R10; SPEC §13)
                 if not isinstance(tgt.stmt, (Claim, Let, SetS, Change, Define)):
                     self.err("PREMISE-TARGET", c, "a premise names another claim's clause, or a definition (a Let, "
-                             "Set, Change or rule definition); one inside an If is named where it stands in a block, "
-                             "as a clause of its own")
+                             "Set, Change or rule definition); one inside an If or behind a loop is named where it "
+                             "stands in a block, as a clause of its own")
         elif isinstance(s, Define):
             s.over = []                     # written first, checked first (§13)
             for r in s.overrides:
@@ -325,6 +334,12 @@ class Analysis:
             self.err("UNDECLARED", c, "'%s' is not declared here" % name)
         return vi
 
+    def a_list(self, c, name):
+        vi = self.lookup_var(c, name)
+        if not is_list(vi.type):
+            self.err("TYPE", c, "'%s' is not a list" % name)
+        return vi
+
     def ref_clause(self, c, label):
         tgt = self.prog.by_label.get(label)
         if tgt is None:
@@ -350,6 +365,10 @@ class Analysis:
         if got == t:
             return e
         if got == "int" and t in ("fix", "float"):
+            if isinstance(e, Choose):       # in each value and not over the conditions: a run is the same either way,
+                e.cases = [(self.promote(a, t), cond) for a, cond in e.cases]       # and no law line gets deeper by it
+                e.els, e.type = self.promote(e.els, t), t
+                return e
             return self.promote(e, t)
         self.err("TYPE", c, "%s cannot be stored where %s is held%s" % (
             tname(got), tname(t), ": a variable has the type of its first value, and 30 is an int, 30.0 is not"
@@ -523,6 +542,36 @@ class Analysis:
                 self.err("TYPE", c, "'%s' is not a list" % e.list)
             e.var = vi
             return "int"
+        if isinstance(e, SumItems):
+            e.var = self.a_list(c, e.list)
+            if e.var.type[1] not in NUMERIC:
+                self.err("TYPE", c, "only numbers have a sum, and '%s' holds truth values" % e.list)
+            return e.var.type[1]
+        if isinstance(e, Choose):               # in written order: a value, then its condition (SPEC §18.4)
+            kind = None
+            for value, cond in e.cases + [(e.els, None)]:
+                t = self.expr(c, value)
+                if kind is not None and t != kind:
+                    self.err("TYPE", c, "the values of the cases have one type: %s here, %s in the first%s" % (
+                        tname(t), tname(kind), ", and 0 is an int, 0.0 is not" if {t, kind} <= set(NUMERIC) else ""))
+                kind = t
+                if cond is not None:
+                    self.want(c, cond, "bool")
+            return kind
+        if isinstance(e, Places):
+            t = self.expr(c, e.a)
+            if e.b is not None:
+                tb = self.expr(c, e.b)
+                if t != "int" or tb != "int":   # an exact quotient is asked for of two whole numbers alone
+                    q = Bin("/", e.a, e.b)
+                    q.line = e.line
+                    t = q.type = self.unify(c, q, (t, tb))
+                    e.a, e.b = q, None
+            if t not in NUMERIC:
+                self.err("TYPE", c, "only a number is written with decimals, and this is %s" % tname(t))
+            if not 1 <= e.digits <= DIGITS_MAX:
+                self.err("LITERAL-RANGE", c, "'to N decimals' takes 1 to %d digits" % DIGITS_MAX)
+            return "text"
         if isinstance(e, ListOf):
             self.want(c, e.count, "int")
             tv = self.expr(c, e.value)
@@ -609,6 +658,15 @@ def law_expr(e):
         return "(item %d %s)" % (e.var.id, law_expr(e.index))
     if isinstance(e, Length):
         return "(length %d)" % e.var.id
+    if isinstance(e, SumItems):
+        return "(sum-items %s %d)" % (_t(e.type), e.var.id)
+    if isinstance(e, Choose):
+        return "(choose %s %s %s)" % (_t(e.type), " ".join("(case %s %s)" % (law_expr(cond), law_expr(value))
+                                                             for value, cond in e.cases), law_expr(e.els))
+    if isinstance(e, Places):
+        if e.b is not None:
+            return "(quotient-decimals %d %s %s)" % (e.digits, law_expr(e.a), law_expr(e.b))
+        return "(decimals %d %s)" % (e.digits, law_expr(e.a))
     if isinstance(e, ListOf):
         return "(list-of %s %s)" % (law_expr(e.count), law_expr(e.value))
     if isinstance(e, ListLit):
@@ -639,8 +697,11 @@ def law_stmt(s):
         return "(if %s %s)" % (arms, els)
     if isinstance(s, While):
         return "(while %d %s)" % (s.fuel, law_expr(s.cond))
-    if isinstance(s, For):
-        return "(for %d %s %s)" % (s.var.id, law_expr(s.lo), law_expr(s.hi))
+    if isinstance(s, (For, ForIn)):
+        one = "" if isinstance(s.body, tuple) else " " + law_stmt(s.body)
+        if isinstance(s, ForIn):
+            return "(for-in %d %d%s)" % (s.var.id, s.src.id, one)
+        return "(for %d %s %s%s)" % (s.var.id, law_expr(s.lo), law_expr(s.hi), one)
     if isinstance(s, ProcDef):
         return "(procedure %s)" % _q(s.name)
     if isinstance(s, Perform):

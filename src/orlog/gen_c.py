@@ -232,6 +232,12 @@ class CGen:
             e = vi.type[1]
             self.w(d, "%s = %s;" % (t, self.from_slot(e, "orl_l_get(&%s, %s, %s)" % (self.var(vi), k,
                                                                                       self.clause(c)))))
+        elif op == "at":
+            t, items, k = ins[1:]
+            self.w(d, "%s = %s;" % (t, self.from_slot(self.low_type(items)[1], "%s.v[%s - 1]" % (items, k))))
+        elif op == "places":
+            t, fn, n, args, c = ins[1:]
+            self.w(d, "%s = orl_%s(%s, %d, %s);" % (t, fn, ", ".join(args), n, self.clause(c)))
         elif op == "list_set":
             vi, k, v, c = ins[1:]
             e = vi.type[1]

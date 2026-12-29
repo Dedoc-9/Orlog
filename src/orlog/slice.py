@@ -27,7 +27,7 @@ tests/slice_oracle.py): for a claim k of a program P, and P' equal to P but for 
 two reference runs under one budget give k's condition the same value at every evaluation both make. Not shown: a
 dependence the lowering drops (the reference never lowers: DOCTRINE T11), or anything about a program not measured.
 """
-from .syntax import BLOCK, Claim, Define, Let, SetS, Change, For, Append, RemoveLast, Seal, IfS
+from .syntax import BLOCK, Claim, Define, Let, SetS, Change, For, ForIn, Append, RemoveLast, Seal, IfS
 from .court import reads_state
 
 STEP_BOUND = 5000000        # operations visited by the analysis, over the whole program
@@ -53,6 +53,8 @@ TABLE = {
     "incr": ((1,), (1,), (), (), False),
     "list_get": ((1,), (3,), (), (2,), False),
     "list_len": ((1,), (), (), (2,), False),
+    "at": ((1,), (2, 3), (), (), False),
+    "places": ((1,), ([4],), (), (), False),
     "list_new": ((1,), (2, 3), (), (), False),
     "list_lit": ((1,), ([2],), (), (), False),
     "cat": ((1,), ([2],), (), (), False),
@@ -456,12 +458,14 @@ class _Analysis:
 
 # ------------------------------------------------------------------ coverage (DS-1 (c), DS-2 (a))
 def _statements(c):
-    """(clause id, statement, whether it is inline) for a clause's own statement and each one inline in its If's arms:
-    an absorbed Otherwise's stands under the Otherwise's own clause."""
+    """(clause id, statement, whether it is inline) for a clause's own statement and each one inline in its If's arms
+    or its For: an absorbed Otherwise's stands under the Otherwise's own clause."""
     out = [(c.id, c.stmt, False)]
     if isinstance(c.stmt, IfS):
         arms = [(b, ac) for _, b, ac in c.stmt.arms] + ([c.stmt.els] if c.stmt.els is not None else [])
         out += [(ac.id, b, True) for b, ac in arms if not (isinstance(b, tuple) and b[0] == BLOCK)]
+    elif isinstance(c.stmt, (For, ForIn)) and not isinstance(c.stmt.body, tuple):
+        out.append((c.id, c.stmt.body, True))
     return out
 
 
@@ -475,7 +479,8 @@ def definition_kinds(comp):
     own, every = {}, {}
     for c in comp.prog.clauses:
         for cid, s, inline in _statements(c):
-            if isinstance(s, (Let, SetS, Change, For, Append, RemoveLast)) and getattr(s, "var", None) is not None:
+            if isinstance(s, (Let, SetS, Change, For, ForIn, Append, RemoveLast)) and getattr(
+                    s, "var", None) is not None:
                 for defs in (every,) if inline else (own, every):
                     defs.setdefault(s.var.id, []).append((cid, s, inline))
     out, within = {}, {}

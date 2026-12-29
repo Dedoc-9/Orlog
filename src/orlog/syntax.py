@@ -53,6 +53,9 @@ Item = node("Item", ["list", "index"])
 Length = node("Length", ["list"])
 ListOf = node("ListOf", ["count", "value"])
 ListLit = node("ListLit", ["items"])
+SumItems = node("SumItems", ["list"])           # the sum of the items of a list (§18.3)
+Choose = node("Choose", ["cases", "els"])      # cases: [(value, condition)]; behind 'Let X be' and 'Set X to' (§18.4)
+Places = node("Places", ["digits", "a", "b"])  # a to N decimals; with b, the quotient a by b to N decimals (§18.5)
 Seal = node("Seal", [])
 Cat = node("Cat", ["parts"])                   # a followed by b followed by c
 # statements
@@ -63,7 +66,8 @@ Say = node("Say", ["expr"])
 IfS = node("IfS", ["arms", "els"])            # arms: [(cond, body)], body: Stmt or ("block", clause)
 RawIf = node("RawIf", ["kind", "cond", "then", "els"])  # kind: if|unless|otherwise|otherwise-if
 While = node("While", ["cond", "fuel"])
-For = node("For", ["name", "lo", "hi"])
+For = node("For", ["name", "lo", "hi", "body"])          # body: BLOCK or one inline statement (§18.1)
+ForIn = node("ForIn", ["name", "list", "body"])          # over the items of a list (§18.2)
 ProcDef = node("ProcDef", ["name"])
 Perform = node("Perform", ["name"])
 Must = node("Must", ["cond"])
@@ -350,6 +354,8 @@ def _attach_otherwise(prog, siblings):
                 last_if = c
         else:
             last_if = None
+        if isinstance(st, (For, ForIn)):
+            st.body = _body(c, st.body)
         _check_children(c)
         _attach_otherwise(prog, c.children)
 
@@ -362,7 +368,8 @@ def _body(c, then):
 
 def _check_children(c):
     st = c.stmt
-    wants = isinstance(st, (While, For, ProcDef)) or (
+    wants = isinstance(st, (While, ProcDef)) or (
+        isinstance(st, (For, ForIn)) and isinstance(st.body, tuple)) or (
         isinstance(st, IfS) and any(isinstance(b, tuple) and b[1] is c for _, b, _ in st.arms)) or (
         isinstance(st, IfS) and st.els is not None and isinstance(st.els[0], tuple) and st.els[0][1] is c) or (
         isinstance(st, RawIf) and st.then == BLOCK)
@@ -427,11 +434,11 @@ class StmtParser:
                 return False
         return True
 
-    def eat(self, *words):
+    def eat(self, *words, hint=""):
         if not self.at(*words):
             got = " ".join(t.text for t in self.t[self.i:self.i + len(words) + 1]) or "the end"
-            raise OrlogError("SYNTAX", self.line, "expected '%s' but read '%s'"
-                             % (" ".join(w.lstrip("@") for w in words), got))
+            raise OrlogError("SYNTAX", self.line, "expected '%s' but read '%s'%s"
+                             % (" ".join(w.lstrip("@") for w in words), got, hint))
         self.i += len(words)
 
     def op(self, o):
@@ -469,8 +476,13 @@ class StmtParser:
 
     def expect_end(self):
         if not self.done():
-            raise OrlogError("SYNTAX", self.line, "unexpected '%s'"
-                             % " ".join(t.text for t in self.t[self.i:self.i + 4]))
+            hint = ""
+            if self.at("if"):
+                hint = ": 'A if C, otherwise B' stands behind 'Let X be' and 'Set X to' alone"
+            elif self.at("to") or self.at("rounded", "to"):
+                hint = ": a number with N decimals is 'E to N decimals', N in digits, and 'decimals' for 1 too"
+            raise OrlogError("SYNTAX", self.line, "unexpected '%s'%s"
+                             % (" ".join(t.text for t in self.t[self.i:self.i + 4]), hint))
 
     # -- statements
     def statement(self):
@@ -505,12 +517,12 @@ class StmtParser:
             self.i += 1
             name = self.ident()
             self.eat("be")
-            return self.mk(Let(name, self.expr()))
+            return self.mk(Let(name, self.cases()))
         if w == "set":
             self.i += 1
             name, index = self.target()
             self.eat("to")
-            return self.mk(SetS(name, index, self.expr()))
+            return self.mk(SetS(name, index, self.cases() if index is None else self.expr()))
         if w in ("increase", "decrease"):
             self.i += 1
             name, index = self.target()
@@ -548,7 +560,10 @@ class StmtParser:
         if not top:
             if tok.kind == "word" and w not in RESERVED:      # the name alone calls the procedure (§3, §13)
                 return self.mk(Perform(self.phrase_rest()))
-            raise OrlogError("SYNTAX", self.line, "'%s' cannot begin an inline statement" % tok.text)
+            hint = ""
+            if w in ("if", "unless", "for", "while"):
+                hint = ": what holds it takes a block, ', do the following'"
+            raise OrlogError("SYNTAX", self.line, "'%s' cannot begin an inline statement%s" % (tok.text, hint))
         if w == "if":
             self.i += 1
             cond = self.expr()
@@ -609,13 +624,18 @@ class StmtParser:
         if w == "for":
             self.eat("for", "each")
             name = self.ident()
-            self.eat("from")
+            if self.at("in"):               # no reserved word: a name never stands here
+                self.i += 1
+                if self.at("the", "list") or self.at("a", "list", "of"):
+                    raise OrlogError("SYNTAX", self.line, "a loop goes over a list that has a name: 'Let xs be' the "
+                                     "list, then 'For each x in xs'")
+                src = self.ident()
+                return self.mk(ForIn(name, src, self.loop_body()))
+            self.eat("from", hint=": a loop goes 'from A to B', or over a list, 'in xs'")
             lo = self.sum_expr()
             self.eat("to")
             hi = self.sum_expr()
-            self.eat("@,")
-            self.eat("do", "the", "following")
-            return self.mk(For(name, lo, hi))
+            return self.mk(For(name, lo, hi, self.loop_body()))
         if w == "to":          # at any depth: sema refuses a nested one PROCEDURE-PLACE (red team E16)
             self.i += 1
             words = []
@@ -635,6 +655,29 @@ class StmtParser:
         if tok.kind == "word" and w not in RESERVED:          # the name alone calls the procedure (§3, §13)
             return self.mk(Perform(self.phrase_rest()))
         raise OrlogError("SYNTAX", self.line, "no statement begins with '%s'" % tok.text)
+
+    def loop_body(self):
+        """What a For each does at each turn: its sub-clauses, or one statement as an If takes it (§18.1)."""
+        self.eat("@,", hint=": a loop goes on with ', do the following' or with a comma and one statement")
+        if self.at("do"):               # no statement begins with it
+            self.eat("do", "the", "following")
+            return BLOCK
+        return self.stmt_head()
+
+    def cases(self):
+        """The value behind 'Let X be' and 'Set X to': one value, or 'A if C, B if D, otherwise E' (§18.4)."""
+        value, out = self.expr(), []
+        if not self.at("if"):
+            return value
+        while True:
+            self.eat("if", hint=": every value but the last stands before its condition, and the last behind "
+                     "'otherwise': 'A if C, B if D, otherwise E'")
+            out.append((value, self.expr()))
+            self.eat("@,", hint=": what is the value in every other case? 'A if C, otherwise B'")
+            if self.at("otherwise"):
+                self.i += 1
+                return self.mk(Choose(out, self.expr()))
+            value = self.expr()
 
     def phrase_rest(self):
         """A call's name: its words, to the end of the statement or a ';'. A name that begins with a reserved word
@@ -866,16 +909,29 @@ class StmtParser:
         return a
 
     def cat_expr(self):
-        a = self.sum_expr()
+        a = self.part()
         parts = [a]
         while self.at("followed", "by"):
             self.i += 2
-            parts.append(self.sum_expr())
+            parts.append(self.part())
         if len(parts) == 1:
             return a
         a = self.mk(Cat(parts))
         a.open = "followed by"
         return a
+
+    def part(self):
+        """A part of a text: a sum, or one 'to N decimals' (§18.5). A division that is all of the sum gives its two
+        operands to that node: of two whole numbers it is asked for no exact quotient."""
+        a = self.sum_expr()
+        n = self.peek(1)
+        if not (self.at("to") and n is not None and n.kind == "num" and self.at_from(2, "decimals")):
+            return a
+        if "." in n.text:
+            raise OrlogError("SYNTAX", self.line, "'to N decimals' takes a whole number of digits")
+        self.i += 3
+        both = (a.a, a.b) if isinstance(a, Bin) and a.op == "/" else (a, None)
+        return self.mk(Places(whole(n.text), *both))
 
     def infix(self, start, e):
         """e's right operand began at token start."""
@@ -1055,6 +1111,8 @@ class StmtParser:
         if w in RESERVED:
             if w in PHRASE_HEADS:
                 hint = ": its phrase is '%s'%s" % (PHRASE_HEADS[w], "; or '%s'" % MEANT[w] if w in MEANT else "")
+            if w == "if" and before in ("be", "to"):
+                hint = ": the value stands before its condition, 'A if C, otherwise B'"
             raise OrlogError("SYNTAX", self.line, "'%s' cannot begin an expression%s" % (tok.text, hint))
         self.i += 1
         return self.mk(Var(tok.text))
@@ -1062,6 +1120,9 @@ class StmtParser:
     def phrase(self):
         start = self.i
         self.eat("the")
+        if self.at("sum", "of", "the", "items", "of"):
+            self.i += 5
+            return self.mk(SumItems(self.ident()))
         if self.at("sum", "of"):
             self.i += 2
             return self.two("+", "and")
@@ -1130,7 +1191,8 @@ class StmtParser:
 
     def two(self, opn, sep):
         a = self.sum_expr()
-        self.eat(sep)
+        self.eat(sep, hint=": of two numbers it is 'the sum of a and b', of a list 'the sum of the items of xs'"
+                 if opn == "+" else "")
         start = self.i
         e = self.mk(Bin(opn, a, self.sum_expr()))
         if e.b.open:                    # the second operand goes on as far as arithmetic does
