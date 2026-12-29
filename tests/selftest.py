@@ -1058,7 +1058,9 @@ def document_rows():
     newest = re.findall(r"^## (\d+)\. Amendments", said["SPEC.md"], re.M)[-1]
     row(not lists_without(newest), "documents: the lists of SPEC's amendments in README and AGENTS reach the newest, §" +
         newest, str(lists_without(newest)))
-    plant("an-amendment-not-listed", lists_without("18") == ["README.md", "AGENTS.md"], "a §18 would be missed in both")
+    after = str(int(newest) + 1)
+    plant("an-amendment-not-listed", lists_without(after) == ["README.md", "AGENTS.md"], "a §%s would be missed in both"
+          % after)
 
 
 def reading_missed():

@@ -29,8 +29,8 @@ Never smooth one away to make a run agree, and never count agreement as proof.
   rationals too) is the authority, by declaration. That is not proven, and it is not a vote. The backends must match it
   byte for byte. A backend that disagrees is a dissent the arbiter localizes to its first divergent event.
 - **What the language is:** `SPEC.md`, read with its amendments §11 (v0.1), §12 (v0.2), §13 (v0.3), §14 (v0.4),
-  §16 (v0.5) and §17 (v0.6), which govern the body where they differ, and `RUNTIME-SPEC.md`. Version 1, the open run, is
-  §15, drafted in `research/run-1/` and governing nothing until it is built into `SPEC.md`.
+  §16 (v0.5), §17 (v0.6) and §18 (v0.7), which govern the body where they differ, and `RUNTIME-SPEC.md`. Version 1, the
+  open run, is §15, drafted in `research/run-1/` and governing nothing until it is built into `SPEC.md`.
 - **What the owner has ruled:** `research/run-1/RULINGS.md`, each ruling quoted whole with what it fixes and what it
   leaves open. A reviewer's text is a proposal until he rules it; an open question stays open until he rules it.
 - **Where the specification and the code disagree,** that is a finding, and neither is presumed right. Settle it in
