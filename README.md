@@ -252,6 +252,10 @@ read otherwise than it may look (three of a kind), and what went wrong on a back
 says. `python -B orl.py check FILE` runs nothing: it prints what the door repaired, the seals, and every note, those on
 decimals that are stored rounded too.
 
+A script can ask the court for a standing. `python -B orl.py court FILE --demand "§7 GROUNDED"` (or `WELL-FOUNDED`; the
+option can stand several times) ends with status 7 when claim §7 does not have it, and its last lines say why: the reason
+of the claim itself, and of each claim below it that lacks the standing too. It adds no rule and changes no law.
+
 ## Read next
 
 - [AGENTS.md](AGENTS.md): the working brief (what to read, never touch, run, and how to write a claim).

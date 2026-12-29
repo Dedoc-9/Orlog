@@ -638,7 +638,7 @@ def label_rows(workdir):
     got = ratified()
     row(got == want, "orl.py ratify finds a claim by the label the court prints, §02.01, and by 2.1, which is the same "
         "clause; for a label with no claim it writes nothing and exits 1", "" if got == want else str(got))
-    raw = planted("orl.py", [(".get(numbers(a.claim or \"\"))", ".get((a.claim or \"\").lstrip(\"§\"))")])
+    raw = planted("orl.py", [(".get(numbers(written))", ".get(written.lstrip(\"§\"))")])
     got = ratified(raw)
     plant("ratify-reads-a-label-as-letters", got != want, "under the plant §02.01, as the court prints it, exits %s, so "
           "the row fails" % got["§02.01"])
@@ -7405,6 +7405,197 @@ def command_rows(workdir):
         head, head + "terminals are untyped; ")), "with a limit that R9 has removed put back, the paragraph is false")
 
 
+def demand_rows(workdir):
+    """orl.py court --demand: a claim that does not have the standing asked of it ends the command with 7 and says why.
+    Every ratification here is a fixture. The runs use the Python backend alone, so no compiler is needed."""
+    home = os.path.join(workdir, "demand")
+    os.makedirs(home, exist_ok=True)
+
+    def put(name, text):
+        with open(os.path.join(home, name), "wb") as fh:
+            fh.write(text)
+        return os.path.join(home, name)
+
+    def court(law, *args, orl=None, led=None, **kw):
+        """(the exit status, the printed lines) of one reading; kw goes to the arbiter."""
+        m = orl or ORL
+        saved, m.Arbiter = m.Arbiter, functools.partial(Arbiter, **kw)
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                code, out = orl_cli("court", law, "--backends", "python", "--workdir", os.path.join(home, "wd"),
+                                    "--ledger", led or os.path.join(home, "none.jsonl"), *args, orl=m)
+        finally:
+            m.Arbiter = saved
+        return code, out.splitlines()
+
+    def asks(*demands):
+        return [x for d in demands for x in ("--demand", d)]
+
+    def bent(*edits):
+        """orl.py over a planted court."""
+        m, c = planted("orl.py", []), planted("src/orlog/court.py", list(edits))
+        m.panel, m.without, m.court_artifact = c.panel, c.without, c.court_artifact
+        return m
+
+    # 1. what is asked of eleven claims, and every reason there is
+    law = put("eleven.orl", prog(
+        "§1 Let x be 1.", "§2 Let y be 2.", "§3 We claim that x is positive, by the owner, given §1.",
+        "§4 We claim that y is positive, by the owner.", "§5 We claim that x equals 1, by the owner, given §1 and §3.",
+        "§6 We claim that x plus y equals 3, by the owner, given §1, §2, §3, §4 and §5.",
+        "§7 We claim that x is odd, by the theorem \"Nat.a\", given §1.",
+        "§8 We claim that y is even, by computation, given §9.",
+        "§9 We claim that x is less than y, by computation, given §8.",
+        "§10 We claim that y is at most 2, by computation, given §8.",
+        "§11 If x is 2, we claim that y is 3, by the owner, given §1 and §2."))
+    led = os.path.join(home, "eleven.jsonl")
+    if os.path.exists(led):
+        os.remove(led)
+    for claim, *ground in (("3",), ("4",), ("6",), ("7", "--ground", "certificate", "--certificate", "a" * 64 + ":Nat.a")):
+        orl_cli("ratify", law, "--claim", claim, *ground, "--note", FIXTURE, "--ledger", led)
+    want = """demand §3 GROUNDED: met
+demand §4 GROUNDED: NOT MET
+    §4 undeclared: UNDECLARED-DEPENDENCY: §2 (a constant): not grounded (R10)
+demand §6 GROUNDED: NOT MET
+    §6 rests on: §4, §5 (not GROUNDED)
+    §4 undeclared: UNDECLARED-DEPENDENCY: §2 (a constant): not grounded (R10)
+    §5 ratification: this claim not ratified
+demand §7 GROUNDED: NOT MET
+    §7 ground: certificate of "Nat.a", ledger line 4: no certificate line of that statement and theorem
+demand §9 GROUNDED: NOT MET
+    §9 ratification: not admissible for this channel (R2, R3)
+    §9 undeclared: UNDECLARED-DEPENDENCY: §1 (a constant): not grounded (R10)
+    §9 cycle: §9 -> §8 -> §9
+    §8 ratification: not admissible for this channel (R2, R3)
+demand §6 WELL-FOUNDED: met
+demand §10 WELL-FOUNDED: NOT MET
+    §10 rests on: §8 (not WELL-FOUNDED)
+    §8 cycle: §8 -> §9 -> §8
+demand §11 WELL-FOUNDED: NOT MET
+    §11 evaluation: UNREACHED""".split("\n")
+    # labels as a person may write them: the same clauses, and the answer names each as the court prints it
+    asked = ["§3 GROUNDED", "§04 GROUNDED", "6 GROUNDED", "§7  GROUNDED", "§9 GROUNDED", "§6 WELL-FOUNDED",
+             "§10 WELL-FOUNDED", "§11 WELL-FOUNDED"]
+
+    def answered(orl=None):
+        code, lines = court(law, *asks(*asked), orl=orl, led=led)
+        plain = court(law, orl=orl, led=led)
+        met = court(law, *asks("§3 GROUNDED", "§6 WELL-FOUNDED"), orl=orl, led=led)
+        got = [x for x in lines[len(plain[1]):]]
+        ok = (code == 7 and got == want and plain == (0, lines[:len(plain[1])]) and met[0] == 0
+              and met[1] == plain[1] + ["demand §3 GROUNDED: met", "demand §6 WELL-FOUNDED: met"])
+        return ok, "exits %s, %s, %s; %s" % (code, plain[0], met[0], next(
+            ("%r, not %r" % (a, b) for a, b in zip(got + [""] * 99, want) if a != b), "%d lines" % len(got)))
+    ok, told = answered()
+    row(ok, "orl.py court --demand: under the reading, which stays as it is, each claim asked about is met or NOT MET with "
+        "every reason of its own and of the claims below it that lack the standing (the channel, no ratification, a "
+        "ground that is refused, a constant nobody names, a circle, never reached); one not met ends with 7, all met "
+        "with 0", "" if ok else told)
+    r_of = 'why += [(at, key, r[key]) for key in p["withheld"][at][column] if key != "integrity" or at == label]'
+    for name, orl in (
+            ("a-demand-not-met-exits-0", planted("orl.py", [("        return NOT_STANDING\n", "        pass\n")])),
+            ("a-demand-always-met", bent(("    met = rows[label][column] == standing\n", "    met = True\n"))),
+            ("a-reason-left-out", bent((' + ["undeclared" if sl["slice"] == "RESOLVED" else "slice"] * (r10 and not '
+                                        'declared)}', '}'))),
+            ("a-refused-ground-called-no-ratification", bent(('["ground" if k in kinds else "ratification"]',
+                                                              '["ratification"]'))),
+            ("the-claims-below-not-followed", bent(("        todo += [q for q in lack if q not in todo]\n", ""))),
+            ("a-circle-untold", bent(('            why.append((at, "cycle", r["cycle"]))\n', ""))),
+            ("the-reasons-below-untold", bent((r_of, r_of.replace('key != "integrity" or', "False or"))))):
+        ok, told = answered(orl)
+        plant(name, not ok, "under the plant: " + told[:230])
+
+    # 2. beside the other statuses: 7 goes before a dissent and before the law's own refusal, which are among its reasons
+    late = put("late.orl", prog("§1 Let x be 1.", "§2 We claim that x is 1, by computation.", "§3 Say x.",
+                                "§4 It must hold that x = 2.", "§5 We claim that x is odd, by computation."))
+    wrong = put("wrong.orl", prog("§1 We claim that 1 = 2, by computation."))
+    text = put("text.orl", prog("§1 Say nothing at all."))
+    long = put("long.orl", prog("§1 For each i from 1 to 3000, do the following.", "§1.1 Let j be i.",
+                                "§2 We claim that 1 = 1, by computation."))
+    spoilt = py_mutant("        self.out.write(line)\n", "        self.out.write(b'X' + line[1:])\n")
+
+    def beside(orl=None):
+        got = [court(x, *asks(d), orl=orl, **kw) for x, d, kw in (
+            (late, "§2 WELL-FOUNDED", {}), (late, "§5 WELL-FOUNDED", {}), (wrong, "§1 WELL-FOUNDED", {}),
+            (late, "§2 WELL-FOUNDED", dict(mutate=spoilt)), (text, "§2 WELL-FOUNDED", {}),
+            (long, "§2 WELL-FOUNDED", dict(ops_budget=1000)))]
+        said = [x[1][-1] for x in got[:4]]
+        return ([x[0] for x in got] == [5, 7, 7, 7, 1, 3] and said == [
+            "demand §2 WELL-FOUNDED: met", "    §5 evaluation: UNREACHED",
+            "    §1 evaluation: REFUTED at evaluation 1 (REFUSED CLAIM-REFUTED 1)", "    §2 integrity: CONTESTED"]), "%s %s" % (
+                [x[0] for x in got], said)
+    ok, told = beside()
+    row(ok, "orl.py court --demand: 7 goes before the law's own refusal (5) and before a dissent (2), and names them where "
+        "they are the reason; a demand that is met leaves a later refusal its 5, and where there is no reading at all, of "
+        "a refused text (1) or a stopped reference (3), nothing changes", "" if ok else told)
+    asked_last = planted("orl.py", [("    if unmet:   ", "    if unmet and not w[\"dissenting\"]:   ")])
+    ok, told = beside(asked_last)
+    plant("a-dissent-hides-the-demand", not ok, "under the plant: " + told[:120])
+
+    # 3. a label without a claim, and words that are no standing, are found before anything runs
+    def nothing_run(orl=None):
+        got = []
+        for d in ("§1 GROUNDED", "§12 GROUNDED", "§3#1 GROUNDED", "§3 UNGROUNDED", "§3 grounded", "§3", "GROUNDED", ""):
+            code, lines = court(law, *asks("§3 GROUNDED", d), orl=orl, led=led)
+            if code != 2 or not (lines == [] or len(lines) == 1 and lines[0].endswith("; nothing was run")):
+                got.append("%r: %s %s" % (d, code, lines[-1:]))
+        return not got, "; ".join(got)
+    ok, told = nothing_run()
+    row(ok, "orl.py court --demand: a clause without a claim, a clause that is not there, a word that is no standing and "
+        "a missing half are refused before anything runs, exit 2", "" if ok else told)
+    ok, told = nothing_run(planted("orl.py", [("        if lost:\n", "        if False:\n")]))
+    plant("a-demand-on-no-claim", not ok, "without the check: " + told[:200])
+
+    # 4. the artifact is the reading's: the same bytes with a demand and without, and no list of what withheld a standing
+    def artifact(orl=None):
+        got = []
+        for args in ((), asks("§6 GROUNDED")):
+            path = os.path.join(home, "reading.json")
+            court(law, *args, "--json", path, orl=orl, led=led)
+            with open(path, "rb") as fh:
+                got.append(fh.read())
+        keys = sorted(json.loads(got[0].decode("ascii"))["data"])
+        return got[0] == got[1] and keys == ["graphs", "rows", "rules", "summary"]
+    row(artifact(), "orl.py court --json: a demand changes no byte of the artifact, which holds the rules, the rows, the "
+        "graphs and the summary alone")
+    plant("the-artifact-grows", not artifact(bent(('if k != "withheld"}', "}"))),
+          "with every key of the panel it has one more")
+
+    # 5. over many laws, with no claim ratified and with each: the demand and the row never differ
+    names = sorted(n for n in os.listdir(os.path.join(ROOT, "examples")) if n.endswith(".orl"))
+    laws = [(n, read("examples/" + n)) for n in names]
+    laws += sorted(DH6.texts().items())
+    for path in (law, late, wrong):
+        with open(path, "rb") as fh:
+            laws.append((os.path.basename(path), fh.read()))
+
+    def swept(c=COURT):
+        bad, asked, unmet = [], 0, 0
+        for name, src in laws:
+            comp = compile_bytes(src)
+            if not comp.ok or not comp.an.claims:
+                continue
+            lines = Interp(comp.prog, comp.an, comp.law_seal, comp.text_seal).run().receipt()
+            for led in ([], ledger_for(comp, *[s.stmt.id for s in comp.an.claims])):
+                p = c.panel(comp, {"dissent_kind": "NONE", "backends": {"reference": {}}}, parse_receipt(lines), led)
+                rows = {r["clause"]: r for r in p["rows"]}
+                for label in rows:
+                    for standing, column in (("GROUNDED", "grounding"), ("WELL-FOUNDED", "support")):
+                        met, why = c.without(p, label, standing)
+                        asked, unmet = asked + 1, unmet + (not met)
+                        own = any(k != "rests on" for _, k, _ in why)
+                        if met != (rows[label][column] == standing) or own == met or met and why or any(
+                                rows[at][column] == standing for at, _, _ in why):
+                            bad.append("%s %s %s: %s" % (name, label, standing, why))
+        return not bad and 0 < unmet < asked, "%d of %d not met; %s" % (unmet, asked, "; ".join(bad)[:300])
+    ok, told = swept()
+    row(ok, "court: over the examples, R10's programs and three laws from above, with no claim ratified and with each, a "
+        "demand is met exactly where the row has the standing; every other answer names a cause that is not only "
+        "another claim, and never a claim that has the standing", told)
+    ok, told = swept(planted("src/orlog/court.py", [(
+        ' + ["evaluation"] * (hit is not None or not 0 < r["evals"] == r["trues"])\n', "\n")]))
+    plant("an-evaluation-that-names-no-cause", not ok, "under the plant: " + told[:200])
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--backends", default="python,c99,rust")
@@ -7483,6 +7674,7 @@ def main():
     chain_rows(arb, workdir, backends)
     arbiter_fault_rows(workdir, backends)
     command_rows(workdir)
+    demand_rows(workdir)
     passed = sum(1 for ok, _ in ROWS if ok)
     print("ORLOG SELFTEST %d/%d  (backends: %s)" % (passed, len(ROWS), ",".join(backends)))
     return 0 if passed == len(ROWS) else 1

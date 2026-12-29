@@ -167,6 +167,7 @@ use it again: `tests/compat.py history` and `tests/corpus_seals.py` an older com
 | 2 | something did not agree or was not verified: a dissent, a failed build, a broken event chain, a receipt that cannot be read, a backend or the chain verifier that the host stopped, a backend that refused its floating-point state. Or the command line is wrong |
 | 3 | the host stopped the reference or the comparison: its budget or its memory ran out, and there is no verdict |
 | 5 | the law refused in its run (a guard, a refuted claim, an overflow, its fuel), and every execution asked for agreed on it: `run` and `court` alike |
+| 7 | a claim does not have the standing that `court --demand` asks of it. The last lines printed say which claim and why. A dissent and the law's own refusal are among the reasons, so 7 goes before 2 and 5 there; without a reading (1, 3, a broken receipt) nothing changes |
 
 With several files `run` exits with 3 before 2 before 1 before 5. The words on the screen are the same as before status 5.
 A generated program that is started by itself has statuses of its own, 0 after a law's own refusal too
