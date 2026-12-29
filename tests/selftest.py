@@ -4171,6 +4171,13 @@ def section18_rows(arb, workdir, backends):
             said = str((w["mismatch_notes"] or [{}])[0].get("stderr", ""))
             plant("python-" + name, fine and w["dissenting"] == ["python"] and "too many levels of indentation" in said,
                   "the shallow law still agrees: %s; at the bounds: %s" % (fine, said[:80]))
+    comp, w, new = arb.arbitrate(read("research/season/season-18.orl"), "season-18")
+    was = compile_bytes(read("examples/season.orl"))
+    old = Interp(was.prog, was.an, was.law_seal, was.text_seal).run()
+    row(comp.ok and not w["dissenting"] and len(w["agreeing"]) == len(arb.backends) and comp.law_seal != was.law_seal
+        and new.status == old.status == "COMPLETED" and bytes(new.out) == bytes(old.out) != b"",
+        "SPEC §18: the season's calendar in its sentences and in those of before is two laws with one output, on the "
+        "reference and [%s]" % ",".join(w.get("agreeing", [])), "")
     for b, old, new in (("python", "        if 2 * r >= den:\n", "        if 2 * r > den:\n"),
                         ("c99", "    if (rem >= d - rem) q += 1;\n", "    if (rem > d - rem) q += 1;\n"),
                         ("rust", "let up = if 2 * rem >= d as u128 { 1 }", "let up = if 2 * rem > d as u128 { 1 }")):

@@ -21,7 +21,8 @@
   (`research/rust-core/`), which is draft 10 with one page more. No checker reads draft 11 yet. Two reviews before the
   first commit, by agents of the model family that wrote the code, found three faults in it, all mended before that
   commit: a rule's text that the C program freed too early (RUNTIME-SPEC §4a), a law whose Python program nested deeper
-  than Python takes (§4b), and a law line deeper than the law format's bound (draft 11, section 8).
+  than Python takes (§4b), and a law line deeper than the law format's bound (draft 11, section 8);
+- one program more in `examples/`, `season.orl` (`research/season/`).
 
 Below, "last push", "now" and every figure are of 2026-10-29.
 
