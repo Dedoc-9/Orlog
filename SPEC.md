@@ -85,11 +85,11 @@ Not reserved: `a`, `an`, `under`, `case`.
 | `Otherwise, if C, [then] S` · `… do the following` | an else-if arm, same attachment rule |
 | `While C, at most N times, do the following` | N an integer literal, 1 ≤ N ≤ 2^62 |
 | `For each X from E to E, do the following` | Int bounds, inclusive, counted upward; the bounds are `sum`-level expressions (§4). With the first above the last there is no turn; where both are written numbers, that is recorded as a NO-TURN note, a compile note that is not in the law. With one statement in place of the block: §18.1; over the items of a list, `For each X in L`: §18.2 |
-| `To <words>, do the following` | a procedure, top level only; its name is its words, lowercased and space-joined; a name may not begin with a statement word |
-| `Perform <name>` or the name alone as a statement | calls the procedure |
+| `To <words>, do the following` | a procedure, top level only; its name is its words, lowercased and space-joined; a name may not begin with a statement word, and ends before `with`, behind which the names of its values stand: §18.6 |
+| `Perform <name>` or the name alone as a statement | calls the procedure; with values: §18.6, §18.7 |
 | `It must hold that C` | a guard |
 | `We claim that C[, by O][, given §a[, §b…][ and §c]]` | a claim; O as below, default `computation`; its parts stand in this order, each at most once (§17) |
-| `[Notwithstanding §a[, §b][ and §c], ]define X as E[, provided that C][, unless C]` | a rule (§6), top level only |
+| `[Notwithstanding §a[, §b][ and §c], ]define X as E[, provided that C][, unless C]` | a rule (§6), top level only; with one value: §18.8 |
 | `Append E to X` · `Remove the last item of X` | lists |
 | `Decimals are fixed` · `Decimals are floats` | at most once, top level, before any decimal literal |
 
@@ -130,7 +130,8 @@ phrase  := "sum of" sum "and" sum | "product of" sum "and" sum | "quotient of" s
          | "binary exponent of" unary | "length of" X | "list" sum (("," sum)* ["and" sum])
 ```
 
-- **More forms.** §18 adds the sum of a list (§18.3) and `E to N decimals` as a part of a `cat` (§18.5).
+- **More forms.** §18 adds the sum of a list (§18.3), `E to N decimals` as a part of a `cat` (§18.5) and a rule used
+  with a value, `X of E` (§18.8).
 - **Negated comparisons.** `is not less than` (and its kin) means `not (a < b)`, which differs from `a >= b` for a
   NaN.
 - **Binary operators** are left-associative.
@@ -331,8 +332,9 @@ scaleB; §16 gives their exact meaning, refusals included.
 - **law-seal:** sha256 of the law's bytes, which `src/orlog/sema.py` (`law_bytes`) defines.
   - The law is `orlog-law 0`, the decimals mode, then one line per clause in id order, with resolved typed literal
     values, variable ids and clause ids.
-  - The names of variables, rules and procedures are in it, but for the name of a For's counter or item (§18.2): two
-    loops that differ in nothing else have one law-seal. A claim's premises and the clauses of an agreement stand in it by their labels in
+  - The names of variables, rules and procedures are in it, but for the name of a For's counter or item (§18.2) and
+    the name of a value that a procedure or a rule takes (§18.6, §18.8): two loops that differ in nothing else have one
+    law-seal. A claim's premises and the clauses of an agreement stand in it by their labels in
     whole numbers, a certificate's clause by its clause id.
   - Titles, notes, labels' spelling, check suffixes and the seal line are not in the law.
 - **Seal words:** the first 64 bits of the law-seal as four proquints (consonants `bdfghjklmnprstvz`, vowels `aiou`,
@@ -876,14 +878,20 @@ hand from this section, and the reference meets them all. The sentences here on 
 and on a theorem's name were added after its report asked for them; the twin and the reference had taken each of them
 the same way.
 
-## 18. Amendments v0.7 (2026-12-29): five sentences
+## 18. Amendments v0.7 (2026-12-29): five sentences, and values handed over
 
-Status: by the owner's ruling NS-1 (a) of 2026-12-28; in force from the merge that brought this section into the file.
+Status: by the owner's rulings NS-1 (a), VA-1 (a) and VA-2 (a) of 2026-12-28 and NC-1 (a) of 2026-12-29; in force from
+the merge that brought this section into the file.
 
-Five sentences are added. Before this section each of these forms was `SYNTAX`. No word becomes reserved. No other text that was accepted before changes its meaning, and its
+Five sentences and two ways to hand a value over are added. Before this section each of these forms was `SYNTAX`, but
+for a procedure's line or call with nothing but words behind `with` (`To pay with care, …`): there those words were part
+of the name (18.6 item 8). No word becomes reserved. No other text that was accepted before changes its meaning, and its
 law keeps its bytes: none of the 555 `.orl` files that the repository held before this section, and none of the 3,361
-frozen COMPAT-0 texts, gets another law or another refusal by it. Where §2, §3, §5, §7, §11 G4 and §13 name fewer forms or say otherwise, this section holds. It also
-holds before §8's sentence that a whole-number division is exact or refused (18.5 item 7).
+frozen COMPAT-0 texts, gets another law or another refusal by it. Two codes are new, both of phase 6: `VALUE-COUNT` and
+`VALUE-NAME`. Where §2, §3, §5, §7, §11 G4 and §13 name fewer forms or say otherwise, this section holds. It also
+holds before three older sentences: §8's, that a whole-number division is exact or refused (18.5 item 7); §11 item 11,
+that `:` begins nothing (18.7); and §14 item 2, that a To that does not parse defines nothing, for a To whose name
+parses and whose values do not (18.6 item 8).
 
 **What the forms of §3 and §4 become.** `X`, `L` are identifiers (with `the` before them where §11 item 26 allows it),
 `S` an inline statement, `E` an expression, `C` a condition; a loop's bounds are sums, as in §4. The words of a form are
@@ -894,10 +902,16 @@ For each X from sum to sum, S                                          18.1
 For each X in L, do the following   ·   For each X in L, S             18.2
 Let X be V   ·   Set X to V                                            18.4
     V      := E | E "if" C ("," E "if" C)* "," "otherwise" E
+To <words> [with p ("," p)* ["and" p]], do the following               18.6
+    p      := ["the"] ["text" | "integer" | "fixed" | "float" | "truth value"] X
+[Perform] <words> [with h ("," h)* ["and" h]]                          18.6, 18.7
+    h      := [["the"] X ":"] cat
+... define X ["of" p] as E ...                                         18.8
 
 cat    := part ("followed by" part)*                                   18.5
 part   := sum ["to" num "decimals"]
 phrase := ... | "sum of the items of" L                                18.3
+atom   := ... | ["the"] X ["of" unary]                                 18.8
 ```
 
 ### 18.1 A loop with one statement
@@ -933,7 +947,8 @@ phrase := ... | "sum of the items of" L                                18.3
 
 1. `the sum of the items of L`: a value itself, as `the length of X` is, so a conversion behind it takes all of it. L is
    the name of a list of numbers. It is one atom, and L is part of its node.
-2. **Which `sum` it is.** Where `the sum of` is followed by the words `the items of`, it is this form.
+2. **Which `sum` it is.** Where `the sum of` is followed by the words `the items of`, it is this form. A rule named
+   `items` that takes a value (18.8) stands in parentheses there: `the sum of (the items of 3) and 4`.
 3. **Its value:** 0 of the items' type, plus each item in order, each sum by the type's own rule. So it is what a loop
    gives that begins with 0 and increases by each item. An overflow is refused at the item where it happens. Of an
    empty list it is 0. A list of the Float -0.0 alone gives 0.0.
@@ -945,7 +960,7 @@ phrase := ... | "sum of the items of" L                                18.3
 
 1. `Let X be A if C, B if D, otherwise E` and `Set X to A if C, B if D, otherwise E`, with any number of cases before
    `otherwise`, at least one. No comma stands behind `otherwise`. The form stands behind these two and nowhere else:
-   `Set item I of L to …`, `Say …`, a rule's definition and a value inside another take none
+   `Set item I of L to …`, `Say …`, a value handed over, a rule's definition and a value inside another take none
    (`SYNTAX`).
 2. **Its value.** The conditions are asked in order; the value of the first one that holds is worked out, else E. No
    other value and no later condition is worked out.
@@ -1005,27 +1020,121 @@ phrase := ... | "sum of the items of" L                                18.3
 | `the quotient of 7 by 2 to 1 decimals` | `3.0`, since `the quotient of` takes the whole sum and is a whole number |
 | `1 plus 1 divided by 3 to 2 decimals` | the text compiles, and the run stops there: `INEXACT-DIVISION` |
 
-### 18.6 to 18.8 Values
+### 18.6 A procedure with values
 
-The ways to hand a value over follow in a change of their own.
+```
+§5 To bill the item with the text name, quantity and price, do the following.
+§5.1 Say name followed by ": " followed by quantity followed by " at " followed by price.
+§6 Bill the item with "Coffee", quantity: 3 and price: 280.
+```
+
+1. **The definition.** From the first `with` behind the name's first word on stand the names of the values, one at
+   least. With no kind written, X is a whole number; a kind holds for one name only. A `the` may stand before the kind,
+   before the name, or both. `text` is read as the kind where a word that is not reserved follows it, and is a name
+   elsewhere: `with text and n` names two whole numbers. A list is no value.
+2. **The call** gives one value for each name, in the same order. Its name ends before the first `with` behind its first
+   word. A value is a `cat` (§4): a comparison, an `and` or an `or` stands in parentheses. A call without `with` hands
+   over no value.
+3. **What the names hide: nothing.** A value's name is a new name, as in a Let: if it is visible already, stands twice
+   in the line, is a rule's name or that of a procedure already defined, the clause is `REDECLARED`. It is seen in the
+   body and nowhere else, so another clause may use the same name again. For the rest it is as a counter is: read-only
+   (`LOOP-VARIABLE`), and numbered in the order of the text. It never changes a variable of the caller, and a call's
+   values are worked out with what the caller sees.
+4. **When compiling** (§13, phase 6). A `To` checks its place, its name, its values from left to right, then its body. A
+   call checks its name (`PERFORM-BEFORE-DEFINITION`), how many values stand there (`VALUE-COUNT`, also where one side
+   has none), the names of all of them (18.7), then each value and whether it fits its kind (`TYPE`; a whole number fits
+   a fixed or a float and is promoted, §5).
+5. **When running.** A call counts one operation. Then, for each value from left to right: +1, the value is worked out,
+   a promotion included, and stored, and an event A is written with the name's number and the call's clause. Then the
+   body runs. So a call with values is a call without them, with a Let of each name before the body. A refusal while a
+   value is worked out names the clause of the call.
+6. **The tree** (§14 item 7): each value is a child of the call's node.
+7. **The court.** A call with values defines the names it hands values to. For the slice that is a definition at the
+   call, and all calls of a procedure count together, as now. For rule R10 a call that hands over a written value is a
+   constant's definition, like a Set. So a name is a constant as a variable is one (DOCTRINE T12): where every call
+   hands it a value that reads no variable. Then a claim that can rest on the value has to name the call. Where one call
+   hands over a value that reads a variable, the name is no constant and no call is asked for because of it, as after
+   `Let x be 9.` and `Set x to k.` neither clause is. A call inline in an If or a loop is kept apart, as a Set there is.
+   A premise may name a call with values (`given §6`); a call without values is `PREMISE-TARGET`, as before.
+8. **A procedure whose name held `with`.** Since this section the name ends before `with`. Such a text is refused when
+   compiling, or it is a new law, with a longer record wherever the procedure is called. Its output stays the same but
+   in two cases: it prints its own law's seal, or the word now read as a value is a rule that refuses (this needs other
+   capitals in the two lines, since a value's name is no rule's), and then the run stops there. A name may still begin
+   with `with`. The lexer collects the names (§12), so a `To` that is refused for its values has given its name all the
+   same: of a call above it nothing is refused, and the clause at fault is the `To`.
+9. Law: `(procedure "bill the item" (value 3 text) (value 4 int) (value 5 int))` and `(perform 5 E E E)`. The law format
+   gets a new draft.
+
+### 18.7 Names at a call
+
+1. A value of a call may be written `X: E`, X being the name that stands at this place in the line that begins with
+   `To`, compared as spelled. Another name is `VALUE-NAME`.
+2. **When it must be.** The values of a procedure fall into three groups: numbers (whole, fixed and float together),
+   texts, truth values. Where a group holds two or more of them, a call names each value of that group, in the order of
+   the `To` line; one that is not named is `VALUE-NAME`, and the message shows the name that belongs there.
+3. **When compiling:** the names of a call are checked from left to right behind `VALUE-COUNT` and before the first
+   value.
+4. A name leaves no trace in the law, in the record, in the tree or in the count of operations.
+5. `price: -3` hands over -3, and `price: price - 3` a variable's value less 3. In `quantity: 3 and price - 3` the
+   second value has no name and is `VALUE-NAME`.
+6. A rule takes one value and gets no name.
+
+### 18.8 A rule with one value
+
+```
+§7 Define the money of amount as the quotient of amount by 100 followed by " dollars".
+§8 Say the money of 1250.
+```
+
+1. **The definition.** `define X of p as E …`, with one name and its kind as in 18.6. Each Define of X has a value of
+   one kind, or none of them has one; the names may differ. The name is seen in this one Define, its value and its
+   proviso, and is otherwise as in 18.6 item 3. Each Define's name has a number of its own.
+2. **The use.** `X of E` is a value wherever one stands. E is one value, as after `the absolute value of`:
+   `the double of 3 plus 4` is (the double of 3) plus 4, and the note READ-AS (§4) says so. The note comes too where a
+   rule that takes a text stands before `followed by`, and where one that takes a truth value stands before `and`, `or`
+   or a comparison with a truth value. The use is one atom position, and E is read inside it, as with that phrase; in
+   the tree E is a child of the use's node. In the N of `item N of X`, also behind `Set`, `Increase` and `Decrease`, a
+   name outside parentheses takes no `of`: `item (the place of 7) of prices`.
+3. **What a rule may read.** A rule with a value may read variables visible where it is defined; they are read when the
+   rule is used, not when it is defined. Rules without a value do so too.
+4. **When compiling.** A Define checks its references, its name, that its value agrees with the Defines of X before it
+   (`TYPE`), the value's name, then as before. A use checks that X is a rule (a variable, or a name that is neither, is
+   `UNDECLARED`), `RULE-BEFORE-DEFINITION`, then `VALUE-COUNT` where a rule that takes a value is used without one or
+   the other way round, then its value and whether it fits the kind, as at a call.
+5. **When running.** A use works out its value first, once, a promotion included; handing it to the Defines counts
+   nothing and leaves no event. Then it goes on as in §6, so the use's own +1 comes behind its value. A refusal while
+   the value is worked out names the clause that uses the rule.
+6. **The court.** A Define with a value is asked for as every Define is (R10). A written value that a use hands over is a
+   part of the statement that uses the rule, as the 5 of `base plus 5` is, and is not asked for by itself.
+7. Law: `(define "money" (value 6 int) E …)` and `(rule "money" E)`.
 
 ### 18.9 Where they meet
 
 | written | is |
 |---|---|
+| `For each price in prices, bill the item with "x", quantity: 1 and price: price.` | one call for each item; the first `price` of the last value is the value's name, the second the loop's item |
+| `Bill the item with "x", quantity: the sum of 1 and 2 and price: 3.` | quantity 3 and price 3; the first `and` belongs to the sum |
+| `Say the tax of amount to 2 decimals.` | (the tax of amount) to 2 decimals, so `tax` has to give a number |
 | `Say the sum of the items of xs to 2 decimals.` | the sum of the list, with 2 decimals |
+| `Let fee be the money of 3 if vip, otherwise "none".` | a case may use a rule |
 | `Let ys be the list 1, 2 if ok, otherwise the list 4.` | the list of 1 and 2 if ok: the list goes on over its comma (§4) |
+| `Bill the item with "x", quantity: 1 if vip, otherwise 2 and price: 3.` | `SYNTAX`: write a Let with the cases first |
 
 ### 18.10 What a reader may trip over
 
 - **An `If` is no inline statement** (§3): `For each x in xs, if x is 3, say x.` is `SYNTAX`. Write the loop with a
   block.
 - `INEXACT-DIVISION`, `DIVISION-BY-ZERO` and `NOT-FINITE` stop the run at the clause. The text itself compiles.
+- A rule's name is one word, also with a value; only a procedure's name may have several.
 - `""` is the text with nothing in it. `a list of 0 copies of 0` is a list with no item; a count below 0 stops the run,
   `NEGATIVE-LENGTH`.
 - `x to 1 decimals`: the word is `decimals` for 1 as well.
 - `Let fee be 0 if vip, otherwise 2.50.` is `TYPE`. Write `0.0 if vip`.
 - In `For each price in prices, increase total by price` nothing is stored back: price is read-only.
+- **A division inside a rule stays exact.** With `Define the average of n as total divided by n`, the text `the average
+  of 3 to 2 decimals` stops the run, `INEXACT-DIVISION`, unless 3 divides the total. `total divided by 3 to 2 decimals`
+  is rounded. A rule that is to be printed gives the text itself: `Define the average of n as total divided by n to 2
+  decimals`.
 - **What stands around a division decides whether it has to be exact.** `-7 divided by 9 to 2 decimals` is -0.78; `-(7
   divided by 9) to 2 decimals` stops the run, `INEXACT-DIVISION`.
 - **Two roundings.** `4.5 rounded to an integer` is 4, a half to the even number; the Fix `0.45 to 1 decimals` is 0.4,
@@ -1034,12 +1143,14 @@ The ways to hand a value over follow in a change of their own.
 - **What stands before `if` is one value, all of it.** `Let s be "Total: " followed by "paid" if ok, otherwise "open".`
   gives `Total: paid`, or else `open` without `Total: `. `10 plus 5 if vip, otherwise 0` is 15 or 0. For a part of a
   value write a Let with the cases first.
+- `with the fixed width and height`: the height is a whole number. Each name has its own kind.
 - A list that is written out goes on over the next comma or `and`. Put it in parentheses if more follows.
 - `the sum of the items of xs and 3` is `TYPE`: write `the sum of the items of xs plus 3`.
+- A rule with a value looks like a function of it. It is not one if it reads a variable (18.8 item 3).
 
 ### 18.11 Left out
 
-Rows of data, a list of texts.
+A procedure that gives a value back, a rule with two values, lists as values, recursion, rows of data, a list of texts.
 The library mode is not started by this section: nothing is exported, and nothing can be called from outside a text.
 
 ### 18.12 How it was made, and what came before it
@@ -1070,6 +1181,15 @@ None of the forms is new to programming:
   binary64, as here, but a half to the even digit. Libraries have changed their digits: Java's `HALF_UP` in version 8,
   Microsoft's C library for exact halves in 2020, Rust's `{:.0}` of 0.5 in 2022. A zero without a minus sign is Python's
   option `z` (PEP 682, 3.11); C++20 was offered the same and did not take it (P1496).
+- **18.6, 18.8.** Parameters. English-like languages have them in the sentence as well: AppleScript's handlers take
+  labelled ones, with labels of the writer's own behind `given`, and Inform 7 writes a value's name and its kind into
+  the phrase, `To admire (item - an object)`. That a kind may be left out and then means a whole number is Fortran's old
+  idea of a type by default, with one default in place of its rule on first letters. That a name is a constant where
+  every call hands it one is the usual definition in compilers (Callahan, Cooper, Kennedy and Torczon, PLDI 1986).
+- **18.7.** Ada's named association may be used at a call, and Swift's labels must be. Here a name must stand only where
+  two values could be swapped without a type noticing it. clang-tidy warns of such neighbours in C++ by nearly the same
+  test (`bugprone-easily-swappable-parameters`) and advises types of their own. That such swaps happen, and that the
+  names give them away, is what Rice et al. measured on Java code (*Detecting Argument Selection Defects*, OOPSLA 2017).
 
 ## 10. What the canonical text is
 

@@ -225,11 +225,18 @@ ended. Now every heap text and list the C runtime makes has exactly one owner, a
   from a variable is always a copy, so the source is never the destination's buffer.
 - **Slots are static**, one per variable id. That is sound because the language refuses recursion, so each variable
   has at most one live instance, and lists hold only numbers and truth values.
+- **A rule's text value has no slot** (SPEC §18.8; 2026-12-29). It is lent: the variable is the caller's text itself,
+  which lives until the statement that uses the rule has ended. One live instance is not enough here, since a rule may
+  give its value back and one statement may use the rule twice. With a slot the first result would be a view of a
+  buffer that the second use writes over or frees, as with C's `inet_ntoa`, whose result lies in one static buffer. The
+  C generator did that while SPEC §18 was being made, and `Say (the echo of "abc") followed by the echo of "defg".`
+  printed freed memory, in C alone. `tests/backends_many.py --plant` holds it.
 - **The bound.** Live heap text is at most (text variables + the text temporaries along one chain of active statements
   + the builder) × 2²⁴ bytes, and live list memory at most (list variables + the list temporaries along that chain) ×
   2²⁴ × 8 bytes, however long the run. DECLARED in general; measured on two programs (`evidence/e21-*.txt`).
 - **Rule.** Never let a store free before it copies, and never add a maker of heap texts or lists that does not push
-  onto the temp stack. None of this is visible in an output or a receipt.
+  onto the temp stack, and never store into a slot in the middle of an expression. None of this is visible in an output
+  or a receipt.
 - **Known fault (named 2026-12-28, not repaired).** A rule's body takes no mark of its own. So what a rule makes stays
   on the C program's temp stack until the statement that uses the rule ends, once for every use, where the Rust and the
   Python program let go of all but the rule's own value when the rule returns. The bound above counts a temporary once,
