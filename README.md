@@ -261,7 +261,7 @@ of the claim itself, and of each claim below it that lacks the standing too. It 
 - [AGENTS.md](AGENTS.md): the working brief (what to read, never touch, run, and how to write a claim).
 - [STATUS.md](STATUS.md): where the work stands.
 - [DOCTRINE.md](DOCTRINE.md): each stage's theorem, as an adversarial court narrowed it.
-- [SPEC.md](SPEC.md) and [RUNTIME-SPEC.md](RUNTIME-SPEC.md): the language, read with its amendments (§11–§14, §16–§18).
+- [SPEC.md](SPEC.md) and [RUNTIME-SPEC.md](RUNTIME-SPEC.md): the language, read with its amendments (§11–§14, §16–§19).
 - [court/RECORD.md](court/RECORD.md): the court's findings against the design in two rounds, and their disposition.
 - [research/run-1/](research/run-1/): version 1, the open run (a law with a tick block or ports, inputs read once or each tick), as
   research.
