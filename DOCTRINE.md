@@ -585,7 +585,9 @@ Edition 1's list stands, and the court adds:
       `tests/e21_list_leak.py`, is tracked from this revision; `evidence/e21-lists-rerun.txt` gives 46 and 46 again).
   - *The bound.* Live text is at most (text variables + the text temporaries along one chain of active statements
     + the builder) × 2^24 bytes, and lists likewise with × 8. The bound is DECLARED in general and MEASURED for
-    these programs. It covers texts and lists, not the stack, the code or the host's allocator.
+    these programs. It covers texts and lists, not the stack, the code or the host's allocator. It does not hold for
+    a statement that uses a text-making rule many times: the C program keeps what the rule made, once for every use,
+    until the statement ends. This fault was named on 2026-12-28 and is not repaired (RUNTIME-SPEC §4a).
   - A run that still exhausts memory does not finish. A C or a Python program that is refused memory says so (status 6,
     RUNTIME-SPEC §1), and the arbiter reads the host's stop, not a dissent (since 2026-12-28). So it does where CPython
     says it in one line while it reads the program. Where too little is left for that line or for the start, a Python or
